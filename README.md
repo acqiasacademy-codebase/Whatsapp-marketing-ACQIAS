@@ -1,0 +1,261 @@
+# Broadcast Desk
+
+**Release: 1.5.1 — restrained UI refinement**
+
+## Interface update (v2.0 — soft-card UI)
+
+The whole interface was redesigned: rounded white cards on a quiet canvas, ink-black primary actions, a subtle green accent, pill tabs and tags, and hatched chart tracks. The login page and sidebar are fixed to the device height and never scroll. The interface uses no drop shadows. Application flows, API routes, Supabase access, Meta webhooks, campaign queueing and the worker are unchanged.
+
+Design tokens and component conventions are documented in `docs/design-system.md`. The app uses its own plain CSS (`src/app/globals.css`) and native React controls; there is no Tailwind or component library, and Geist is the only added font package.
+
+### Install and run
+
+```powershell
+npm install
+npm run check
+npm run build
+npm run dev
+```
+
+Keep your existing `.env` / `.env.local` file and Supabase database. Apply `supabase/migrations/002_worker_recovery.sql` after `001_initial_schema.sql` on an existing Supabase project. Run `npm run worker` in a separate terminal or as a persistent worker service.
+
+A private, single-company WhatsApp Marketing Manager. It is intentionally **not** a multi-tenant SaaS product. It is designed for one business, one WhatsApp Business Account and one connected phone number.
+
+## Included in this package
+
+- Admin login using Supabase Auth (no public sign-up screen)
+- Dashboard with contact, campaign and message totals
+- CSV contact import, search, tags and consent tracking
+- Meta-approved WhatsApp template sync
+- Campaign creation using positional body variables such as `{{1}}` and `{{2}}`
+- Supabase-backed campaign queue and a separate Node worker for sending
+- WhatsApp inbox for incoming conversations and manual text replies
+- 24-hour customer service-window guard for free-form replies
+- Message status webhooks: sent, delivered, read and failed
+- Campaign reports and CSV export
+- Automatic opt-out handling for exact inbound keywords: STOP, UNSUBSCRIBE, OPT OUT, OPT-OUT, CANCEL, END and QUIT
+- SQL schema, worker, environment template and setup guide
+
+## Technology
+
+- Next.js 16 App Router, React 19 and TypeScript
+- App-owned CSS design tokens, native React controls and Lucide icons
+- Supabase Auth + PostgreSQL
+- Meta WhatsApp Cloud API (Graph API version is configurable)
+- Supabase RPC-backed queue + a separate Node.js worker (no Redis required)
+- Recharts 3 and Papa Parse
+
+## 1. Requirements
+
+- Node.js 22.13+ recommended (or Node 20.19+ / 24+)
+- npm
+- A Supabase project
+- A Meta Developer App with WhatsApp Cloud API enabled
+- A WhatsApp Business Account and one registered business phone number
+- A public HTTPS URL for Meta webhooks when moving beyond local development
+
+## 2. Install
+
+The interface is maintained locally in `src/app/globals.css` and the native shared primitives in `src/components/ui/`. Extend those components and the `--bd-*` tokens documented in `docs/design-system.md`; no external UI setup step is required.
+
+The project pins ESLint to the 9.x line because the ESLint plugins bundled with the selected Next.js configuration currently declare peer support through ESLint 9. Avoid upgrading this project to ESLint 10 until those plugins declare compatibility.
+
+On npm versions that ask for install-script approval, approve `esbuild` before running the separate worker if npm reports that its postinstall script was skipped:
+
+```powershell
+npm install-scripts approve esbuild
+npm rebuild esbuild
+```
+
+
+```bash
+npm install
+cp .env.example .env.local
+```
+
+On Windows PowerShell, use:
+
+```powershell
+Copy-Item .env.example .env.local
+```
+
+Open `.env.local` and fill in the values described below. Never commit this file to Git.
+
+## 3. Configure Supabase
+
+1. Create a Supabase project.
+2. Open **Project Settings → API** (or the project's Connect/API-key panel).
+3. Copy the Project URL into `NEXT_PUBLIC_SUPABASE_URL`.
+4. Copy the publishable key into `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`.
+5. Copy the server-side service-role/secret key into `SUPABASE_SERVICE_ROLE_KEY`. This key must never be exposed to the browser.
+6. Open **SQL Editor** and run `supabase/migrations/001_initial_schema.sql`, followed by `supabase/migrations/002_worker_recovery.sql`. If you already ran migration 001, run only migration 002 now.
+7. Open **Authentication → Users** and create one administrator user with email and password. Public sign-up is not implemented in this app.
+8. In Supabase Auth URL Configuration, add your local URL (for example `http://localhost:3000`) and your production URL to the allowed redirect/site URL configuration.
+
+The API routes first verify the signed-in Supabase user, then use the server-only service key for database operations. The included RLS policies are a backstop for authenticated reads; do not expose the service-role key.
+
+## 4. Configure Meta / WhatsApp Cloud API
+
+In your Meta Developer App:
+
+1. Add the **WhatsApp** product and complete the WhatsApp Business Platform onboarding.
+2. Connect the business's single WhatsApp phone number. If that number is already active in the WhatsApp Business mobile app, check Meta's current coexistence/migration eligibility and implications before onboarding it to the Platform.
+3. Create a System User in Meta Business Settings and generate a long-lived/permanent token with the required WhatsApp permissions: `whatsapp_business_messaging` and `whatsapp_business_management`.
+4. Copy the token into `WHATSAPP_ACCESS_TOKEN`.
+5. Copy the registered **Phone Number ID** into `WHATSAPP_PHONE_NUMBER_ID` (not the visible phone number).
+6. Copy the **WhatsApp Business Account ID** into `WHATSAPP_BUSINESS_ACCOUNT_ID`.
+7. Copy your Meta App Secret into `META_APP_SECRET`. The webhook route uses it to validate `X-Hub-Signature-256`.
+8. Set `WHATSAPP_WEBHOOK_VERIFY_TOKEN` to a long random string of your choice. You will enter the same value in Meta's webhook verification form.
+9. Confirm the Graph API version in Meta's current documentation and set `WHATSAPP_GRAPH_API_VERSION` accordingly. The sample defaults to `v27.0`; Meta versions change over time.
+
+The app uses the official Cloud API endpoint for sending messages. It does not automate WhatsApp Web and it does not use unofficial browser sessions.
+
+### Webhook configuration
+
+The callback URL is:
+
+```text
+https://YOUR_PUBLIC_DOMAIN/api/webhooks/whatsapp
+```
+
+The verify token is the value from `WHATSAPP_WEBHOOK_VERIFY_TOKEN`.
+
+In the Meta Developer App, configure the `whatsapp_business_account` webhook object and enable the `messages` field. That field carries both inbound messages and outbound message-status notifications. Also subscribe the app to the WhatsApp Business Account using the same access token, for example:
+
+```bash
+curl -X POST "https://graph.facebook.com/v27.0/YOUR_WHATSAPP_BUSINESS_ACCOUNT_ID/subscribed_apps" \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN"
+```
+
+Use the Graph API version configured in `.env.local` instead of `v27.0` if Meta has moved on. In local development, Meta cannot reach `localhost`; expose it through an HTTPS tunnel such as ngrok or Cloudflare Tunnel and use that temporary public URL for webhook testing.
+
+### Templates
+
+Create and submit message templates for review in Meta Business Manager. In Broadcast Desk, open **Templates → Sync from Meta**. Only templates with status `APPROVED` can start campaigns.
+
+The first version intentionally supports templates with:
+
+- A text body
+- Positional/numeric body placeholders such as `{{1}}`, `{{2}}`
+- No dynamic header variables
+- No media header (image/video/document) parameters
+
+It does not create or edit templates. Manage template creation and approval in Meta.
+
+## 5. Run locally
+
+Use two terminals from the project root.
+
+Terminal 1 — web app:
+
+```bash
+npm run dev
+```
+
+Open `http://localhost:3000` and sign in using the administrator you created in Supabase.
+
+Terminal 2 — message worker:
+
+```bash
+npm run worker
+```
+
+The worker claims eligible recipients from Supabase, sends messages sequentially through Meta, and records the returned WhatsApp message IDs on each campaign recipient before secondary conversation-history writes. If Meta has accepted a message, a later local persistence error is logged and recovered without marking the recipient failed or blindly retrying a possible duplicate. Campaigns remain queued while the worker is stopped. Keep the worker running while campaigns are being sent.
+
+The worker reads `.env.local` and `.env` directly through `dotenv`.
+
+## 6. Contact CSV format
+
+A minimal CSV can look like this:
+
+```csv
+name,phone,email,tags,opted_in,city
+Asha Rao,+919876543210,asha@example.com,customers,yes,Bhubaneswar
+Rohan Das,+14155550123,rohan@example.com,leads,no,San Francisco
+```
+
+- `phone` is required. Use an international number with country calling code (E.164 format recommended), for example `+919876543210`.
+- `name`, `email`, `tags`, and `opted_in` are optional.
+- `tags` can contain multiple values separated by commas or semicolons. If commas are used inside a CSV value, quote the cell.
+- `opted_in` accepts yes/true/1 or no/false/0.
+- Any other columns are stored in `custom_fields`. Use a mapping such as `custom_fields.city` for a template variable.
+- The import dialog includes a confirmation checkbox. Do not confirm consent unless the business has a valid basis/permission to send the relevant WhatsApp messages.
+- Re-importing a CSV without consent values does not revoke previously stored consent. Explicit no/false values do revoke it.
+- An exact inbound STOP/UNSUBSCRIBE/OPT OUT/CANCEL/END/QUIT keyword automatically marks the contact as opted out.
+
+Contacts without active recorded marketing consent are excluded from campaign audiences. A customer sending a regular inbound message is not automatically treated as having opted in to promotional campaigns.
+
+## 7. Campaign flow
+
+1. Import contacts and record their marketing consent.
+2. Sync approved templates from Meta.
+3. Open Campaigns and create a campaign.
+4. Enter a campaign name and choose an approved template.
+5. Map each numbered body variable to `name`, `phone`, `email` or a custom CSV field such as `custom_fields.city`.
+6. Queue the campaign. The worker sends the template once per eligible contact.
+7. Meta sends webhook notifications. The app updates the per-recipient message state and campaign totals.
+
+Current implementation uses all active opted-in contacts as the audience. It does not yet support tag-specific audiences, scheduling, pause/resume, media uploads or recipient-level retry controls.
+
+## 8. Inbox rules
+
+- Incoming WhatsApp messages create/update a contact, conversation and message record.
+- The inbox displays text content and a descriptive placeholder for received media messages (it does not yet download or preview media files).
+- Manual text replies are allowed only when the most recent inbound message is within the 24-hour customer service window. The latest inbound timestamp is fetched separately from the 300-message display history so older long conversations are checked correctly.
+- If Meta accepts a manual reply but Supabase cannot save its history row, the app marks it as accepted, keeps it locally in the open inbox and warns you not to resend it.
+- Outside that window, use an approved template campaign to initiate contact.
+- The app does not include chatbot flows or automatic AI replies; customer messaging is operator-driven.
+
+## 9. Production deployment
+
+A straightforward deployment arrangement is:
+
+- **Next.js app:** Vercel or another Node-compatible Next.js host.
+- **Supabase:** hosted Supabase project.
+- **Worker:** a persistent Node.js service on Railway, Render or a VPS.
+
+Set all values from `.env.local` in the web host's environment configuration. Set the same Supabase and WhatsApp server-side values in the worker's environment. The worker must run continuously; it is not a Vercel serverless function.
+
+After deploying, update the Meta webhook callback to the production HTTPS URL, verify it, and subscribe to `messages`. Test with a small internal opted-in list and a template before sending to a larger audience.
+
+## 10. Important operational notes
+
+- WhatsApp pricing, template categories, messaging limits, token rules and Graph API versions are controlled by Meta and may change. Check Meta's current documentation before launch.
+- Delivery status is event-driven and may not be immediate. “Sent” means accepted by the API; it is not equivalent to delivered.
+- Some recipients may not return read receipts. Do not interpret missing read status as a confirmed failure.
+- The campaign page shows aggregated counts. Per-recipient statuses and error details are stored in `campaign_recipients` and `messages` in Supabase.
+- Treat the Meta token, Meta App Secret and Supabase service key as production secrets. Rotate them if exposed.
+
+## Troubleshooting
+
+**Turbopack warns that it found a lockfile in the parent Windows user folder**  
+This project sets `turbopack.root` to its own working directory in `next.config.ts`. Make sure you run `npm run dev` from the extracted project folder (the same folder that contains `package.json`). If the warning appears after replacing the config, stop and restart the dev server.
+
+**Next.js creates `AGENTS.md` or upgrade instructions**  
+The project disables those optional generated files in `next.config.ts`. Restart the dev server after updating the configuration; remove any generated `AGENTS.md` file manually if it was created before this update and you do not need it.
+
+**`npm install` says esbuild's install script was not approved**  
+Run `npm install-scripts approve esbuild` and then `npm rebuild esbuild`. This is an npm install-script security prompt, not an application error.
+
+
+**The terminal shows `GET / 307`, `GET /dashboard 307`, then `GET /login 200`**  
+This is expected before the first login: `/` redirects to the dashboard, and the protected dashboard redirects unauthenticated visitors to `/login`. After signing in with the administrator account created in Supabase, `/dashboard` should load. If it keeps returning to `/login` after a successful sign-in, check the Supabase URL/key, Auth site URL settings, browser cookies and the admin user's credentials.
+
+**Login redirects back to the login page**  
+Check the Supabase URL and publishable key, confirm the user exists in Supabase Auth, and restart Next.js after changing `.env.local`.
+
+**Templates do not sync**  
+Check the WABA ID, access token, `whatsapp_business_management` permission and whether the app/system user has access to the WhatsApp Business Account.
+
+**Campaign stays queued**  
+Make sure `npm run worker` is running and the worker has the same Supabase and WhatsApp credentials.
+
+**Messages fail**  
+Open Supabase `campaign_recipients` and inspect `error_message`. Check template approval, recipient phone format, recipient eligibility, token permissions and Meta account messaging limits.
+
+**Webhook verification fails**  
+The verify token must match exactly. For POST signature validation, `META_APP_SECRET` must be the Meta app's App Secret. Use a public HTTPS callback URL.
+
+---
+
+This package is an implementation starter for a real Meta Cloud API integration. Meta account provisioning, number verification, business approval, template approval, consent collection and production secrets are business-side setup steps and are not completed by source code alone.
