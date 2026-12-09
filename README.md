@@ -206,17 +206,47 @@ Current implementation uses all active opted-in contacts as the audience. It doe
 - Outside that window, use an approved template campaign to initiate contact.
 - The app does not include chatbot flows or automatic AI replies; customer messaging is operator-driven.
 
-## 9. Production deployment
+## 9. Production deployment (Cloudflare)
 
-A straightforward deployment arrangement is:
+The web app deploys to **Cloudflare Workers** using the [OpenNext Cloudflare adapter](https://opennext.js.org/cloudflare) (`@opennextjs/cloudflare`). Cloudflare's current Next.js path is Workers with static assets; Cloudflare Pages is not used for server-rendered Next.js apps, and the Git-connected dashboard flow is Workers Builds. The arrangement is:
 
-- **Next.js app:** Vercel or another Node-compatible Next.js host.
+- **Next.js app:** Cloudflare Workers (this repository, `wrangler.jsonc` and `open-next.config.ts`).
 - **Supabase:** hosted Supabase project.
-- **Worker:** a persistent Node.js service on Railway, Render or a VPS.
+- **Worker:** a persistent Node.js service on Railway, Render, Fly.io or a VPS. It cannot run on Cloudflare Workers because it is a long-running polling process.
 
-Set all values from `.env.local` in the web host's environment configuration. Set the same Supabase and WhatsApp server-side values in the worker's environment. The worker must run continuously; it is not a Vercel serverless function.
+### Files added for Cloudflare
 
-After deploying, update the Meta webhook callback to the production HTTPS URL, verify it, and subscribe to `messages`. Test with a small internal opted-in list and a template before sending to a larger audience.
+| File | Purpose |
+| --- | --- |
+| `wrangler.jsonc` | Worker name, entry (`.open-next/worker.js`), static assets and the `nodejs_compat` flag |
+| `open-next.config.ts` | OpenNext configuration (no incremental cache is needed; every route is dynamic) |
+| `scripts/copy-proxy-to-standalone.mjs` | Build helper that copies the compiled `proxy.ts` into Next.js standalone output, which the adapter needs on Next.js 16.5 |
+| `.dev.vars.example` | Template for local secrets used by `npm run preview` |
+
+### Scripts
+
+```powershell
+npm run preview   # build for Cloudflare and run locally in the Workers runtime
+npm run deploy    # build for Cloudflare and deploy with Wrangler
+npm run upload    # build and upload a new version without deploying it
+```
+
+Keep using `npm run dev` for everyday development. `npm run build` is still the plain Next.js build and `npm run lint` / `npm run typecheck` are unchanged.
+
+### First deployment
+
+1. Sign in once: `npx wrangler login`.
+2. Add the variables below in the Cloudflare dashboard (Workers & Pages, your Worker, Settings, Variables and Secrets). Add the three secrets with `npx wrangler secret put NAME`, or in the dashboard as type Secret.
+   - Secrets: `SUPABASE_SERVICE_ROLE_KEY`, `WHATSAPP_ACCESS_TOKEN`, `META_APP_SECRET`, `WHATSAPP_WEBHOOK_VERIFY_TOKEN`.
+   - Plain variables: `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_BUSINESS_ACCOUNT_ID`, `WHATSAPP_GRAPH_API_VERSION`.
+3. `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` and `NEXT_PUBLIC_APP_NAME` are inlined at **build time**. Put them in `.env.local` when deploying from your computer, or in the build variables of Workers Builds when deploying from Git.
+4. Run `npm run deploy`. Wrangler prints the `*.workers.dev` URL; attach your own domain under Settings, Domains and Routes.
+
+For Git deployments use Workers Builds with build command `npx opennextjs-cloudflare build` and deploy command `npx opennextjs-cloudflare deploy`.
+
+Set the same Supabase and WhatsApp server-side values in the worker's own environment. The worker must run continuously.
+
+After deploying, update the Meta webhook callback to `https://YOUR_DOMAIN/api/webhooks/whatsapp`, verify it, and subscribe to `messages`. Test with a small internal opted-in list and a template before sending to a larger audience.
 
 ## 10. Important operational notes
 

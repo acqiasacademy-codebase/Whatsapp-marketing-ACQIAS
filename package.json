@@ -6,6 +6,9 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
+    "preview": "opennextjs-cloudflare build && opennextjs-cloudflare preview",
+    "deploy": "opennextjs-cloudflare build && opennextjs-cloudflare deploy",
+    "upload": "opennextjs-cloudflare build && opennextjs-cloudflare upload",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "check": "npm run typecheck && npm run lint",
@@ -13,6 +16,7 @@
     "worker:watch": "tsx watch worker/index.ts"
   },
   "dependencies": {
+    "@opennextjs/cloudflare": "^1.20.20",
     "@supabase/ssr": "^0.7.0",
     "@supabase/supabase-js": "^2.57.0",
     "date-fns": "^4.1.0",
@@ -33,7 +37,8 @@
     "eslint": "^9.39.5",
     "eslint-config-next": "^16.5.0",
     "tsx": "^4.20.0",
-    "typescript": "^5.9.0"
+    "typescript": "^5.9.0",
+    "wrangler": "^4.172.1"
   },
   "engines": {
     "node": "^20.19.0 || ^22.13.0 || >=24.0.0"
