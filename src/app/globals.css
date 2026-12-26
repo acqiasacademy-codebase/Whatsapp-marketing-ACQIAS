@@ -480,3 +480,74 @@ body:has(.bd-login-shell) { overflow: hidden; }
 @media (max-height: 620px) {
   .bd-login-panel h1 { margin-bottom: 18px; }
 }
+
+/* ───────── Contact and campaign operations ───────── */
+.bd-contact-toolbar { align-items: center; }
+.bd-tag-filter { flex: 0 0 170px; max-width: 210px; min-height: 40px; }
+.bd-contact-tag-list, .bd-row-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.bd-row-actions .bd-btn { min-height: 30px; padding: 0 9px; font-size: 11.5px; }
+.bd-row-actions .bd-btn svg { width: 13px; height: 13px; }
+.bd-pagination { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 22px 18px; color: var(--bd-muted); font-size: 12.5px; }
+.bd-pagination > div { display: flex; flex-wrap: wrap; gap: 8px; }
+.bd-contact-optout-summary { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 12px; border: 1px solid var(--bd-border); border-radius: 15px; background: var(--bd-surface-muted); }
+.bd-modal-wide { width: min(980px, 100%); }
+.bd-audience-preview { display: grid; gap: 12px; padding: 16px; border: 1px solid var(--bd-border); border-radius: 17px; background: var(--bd-surface-muted); }
+.bd-audience-preview-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.bd-audience-preview-head > strong { color: var(--bd-text); font-size: 25px; font-variant-numeric: tabular-nums; letter-spacing: -.04em; }
+.bd-warning-inline { padding: 10px 12px; border-radius: 11px; background: var(--bd-warning-soft); color: var(--bd-warning); font-size: 12px; line-height: 1.5; }
+.bd-template-preview-inline { display: grid; gap: 9px; }
+.bd-template-preview-label { display: flex; align-items: center; gap: 7px; color: var(--bd-text-soft); font-size: 12px; font-weight: 650; }
+.bd-template-preview-bubble { max-width: 90%; padding: 14px 16px; border: 1px solid var(--bd-border); border-radius: 16px 16px 16px 5px; background: #f3f6f3; color: var(--bd-text); font-size: 13px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.bd-campaign-detail-footer { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 12px; color: var(--bd-muted); font-size: 12px; }
+.bd-campaign-detail-footer > div { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.bd-campaign-detail-stats { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+.bd-campaign-detail-stats > div { display: grid; gap: 5px; padding: 12px; border: 1px solid var(--bd-border); border-radius: 13px; background: var(--bd-surface-muted); }
+.bd-campaign-detail-stats span { color: var(--bd-muted); font-size: 11px; }
+.bd-campaign-detail-stats strong { color: var(--bd-text); font-size: 18px; font-variant-numeric: tabular-nums; }
+.bd-campaign-detail-toolbar { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; }
+.bd-campaign-detail-toolbar label { display: grid; gap: 6px; width: min(240px, 100%); }
+.bd-recipient-error { display: block; max-width: 230px; color: var(--bd-danger); font-size: 11.5px; line-height: 1.45; overflow-wrap: anywhere; }
+
+/* ───────── Inbox productivity and template replies ───────── */
+.bd-quick-replies { display: flex; flex-wrap: wrap; gap: 7px; padding: 8px 16px 0; }
+.bd-quick-reply { max-width: 100%; padding: 7px 10px; border: 1px solid var(--bd-border); border-radius: 999px; background: var(--bd-surface); color: var(--bd-text-soft); cursor: pointer; font-size: 11.5px; transition: border-color .16s ease, background .16s ease; }
+.bd-quick-reply:hover { border-color: var(--bd-border-strong); background: var(--bd-surface-muted); }
+.bd-inbox-template-panel { display: grid; gap: 13px; margin: 0 16px 14px; padding: 16px; border: 1px solid var(--bd-border); border-radius: 16px; background: var(--bd-surface-muted); }
+.bd-inbox-template-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.bd-inbox-template-head strong { color: var(--bd-text); font-size: 13px; }
+.bd-inbox-template-actions { display: flex; justify-content: flex-end; }
+.bd-inbox-template-panel .bd-field { gap: 6px; }
+
+@media (max-width: 760px) {
+  .bd-contact-toolbar { align-items: stretch; }
+  .bd-contact-toolbar .bd-tabs { max-width: 100%; overflow-x: auto; }
+  .bd-tag-filter { flex: 1 1 100%; max-width: none; }
+  .bd-row-actions { min-width: 140px; }
+  .bd-pagination { align-items: flex-start; flex-direction: column; }
+  .bd-pagination > div { width: 100%; }
+  .bd-pagination .bd-btn { flex: 1; }
+  .bd-campaign-detail-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .bd-campaign-detail-footer { align-items: flex-start; flex-direction: column; }
+  .bd-campaign-detail-footer > div { width: 100%; justify-content: stretch; }
+  .bd-campaign-detail-footer > div .bd-btn { flex: 1; }
+  .bd-campaign-detail-toolbar { align-items: stretch; }
+  .bd-campaign-detail-toolbar label { width: 100%; }
+  .bd-template-preview-bubble { max-width: 100%; }
+}
+@media (min-width: 761px) {
+  .bd-campaign-detail-stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@media (max-width: 760px) {
+  .bd-campaign-detail-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.bd-import-skipped-banner { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin: 0 0 16px; padding: 13px 16px; border: 1px solid var(--bd-warning-soft); border-radius: 15px; background: #fffaf0; }
+.bd-import-skipped-banner > div { display: grid; gap: 2px; }
+.bd-import-skipped-banner strong { color: var(--bd-text); font-size: 12.5px; }
+.bd-import-skipped-banner span { color: var(--bd-muted); font-size: 12px; }
+.bd-import-preview { display: grid; gap: 8px; }
+.bd-import-preview > strong { color: var(--bd-text-soft); font-size: 12px; }
+.bd-import-preview .bd-table-wrap { max-width: 100%; border: 1px solid var(--bd-border); border-radius: 12px; }
+.bd-import-preview .bd-data-table th, .bd-import-preview .bd-data-table td { padding: 9px 10px; font-size: 11px; }
+@media (max-width: 760px) { .bd-import-skipped-banner { align-items: flex-start; flex-direction: column; } }
+
+.bd-import-template-help { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }

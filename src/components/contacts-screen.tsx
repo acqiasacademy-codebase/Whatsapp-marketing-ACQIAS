@@ -1,8 +1,8 @@
 "use client";
 
-import { ChangeEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { ChangeEvent, useCallback, useEffect, useState } from "react";
 import Papa from "papaparse";
-import { CheckCircle2, Download, FileUp, Search, UserMinus, Users, UserPlus } from "lucide-react";
+import { CheckCircle2, ChevronLeft, ChevronRight, Download, FileUp, Pencil, Search, UserMinus, Users, UserPlus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DataTable, EmptyState, Modal, PageHeading, PageError, PersonCell, SegmentedTabs, StatCard, StatGrid, StatusBadge, TableSkeleton, Toast, formatDate, formatNumber } from "@/components/ui";
 import { useDebouncedValue } from "@/lib/use-debounced-value";
@@ -14,71 +14,85 @@ type Contact = {
   opted_in: boolean; opted_in_at: string | null; unsubscribed_at: string | null;
   custom_fields: Record<string, unknown>; created_at: string;
 };
-
 type CsvRow = Record<string, string>;
+const PAGE_SIZE = 50;
 
 export function ContactsScreen() {
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [total, setTotal] = useState(0);
+  const [matchedTotal, setMatchedTotal] = useState(0);
   const [optedInTotal, setOptedInTotal] = useState(0);
+  const [notEligibleTotal, setNotEligibleTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const [totalPages, setTotalPages] = useState(1);
+  const [tags, setTags] = useState<string[]>([]);
+  const [tagFilter, setTagFilter] = useState("");
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("all");
   const [modalOpen, setModalOpen] = useState(false);
   const [addModalOpen, setAddModalOpen] = useState(false);
+  const [editContact, setEditContact] = useState<Contact | null>(null);
+  const [optOutContact, setOptOutContact] = useState<Contact | null>(null);
   const [adding, setAdding] = useState(false);
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [optingOut, setOptingOut] = useState(false);
   const [manualName, setManualName] = useState("");
   const [manualPhone, setManualPhone] = useState("");
   const [manualEmail, setManualEmail] = useState("");
   const [manualTags, setManualTags] = useState("");
   const [manualConsentConfirmed, setManualConsentConfirmed] = useState(false);
   const [manualError, setManualError] = useState("");
+  const [editName, setEditName] = useState("");
+  const [editEmail, setEditEmail] = useState("");
+  const [editTags, setEditTags] = useState("");
+  const [editError, setEditError] = useState("");
   const [rows, setRows] = useState<CsvRow[]>([]);
   const [fileName, setFileName] = useState("");
   const [consentConfirmed, setConsentConfirmed] = useState(false);
   const [importing, setImporting] = useState(false);
   const [importValidationError, setImportValidationError] = useState("");
   const [importSummary, setImportSummary] = useState("");
+  const [exporting, setExporting] = useState(false);
+  const [skippedRows, setSkippedRows] = useState<Array<{ row: number; reason: string }>>([]);
   const [toast, setToast] = useState("");
   const [error, setError] = useState("");
-  const debouncedQuery = useDebouncedValue(query, 220);
+  const debouncedQuery = useDebouncedValue(query, 250);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const response = await fetch("/api/contacts", { cache: "no-store" });
+      const params = new URLSearchParams({ page: String(page), pageSize: String(PAGE_SIZE), q: debouncedQuery, status: filter, tag: tagFilter });
+      const response = await fetch(`/api/contacts?${params.toString()}`, { cache: "no-store" });
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error || "Could not load contacts.");
       setContacts(payload.contacts || []);
       setTotal(payload.total || 0);
+      setMatchedTotal(payload.matchedTotal || 0);
       setOptedInTotal(payload.optedInTotal || 0);
+      setNotEligibleTotal(payload.notEligibleTotal || 0);
+      setTotalPages(payload.totalPages || 1);
       setError("");
     } catch (err) { setError(err instanceof Error ? err.message : "Contacts unavailable."); }
     finally { setLoading(false); }
-  }, []);
+  }, [page, debouncedQuery, filter, tagFilter]);
+
   useEffect(() => { void load(); }, [load]);
-
-  const filtered = useMemo(() => contacts.filter((contact) => {
-    const matchesQuery = `${contact.name} ${contact.phone} ${contact.email || ""} ${(contact.tags || []).join(" ")}`.toLowerCase().includes(debouncedQuery.toLowerCase());
-    const matchesFilter = filter === "all" || (filter === "opted_in" ? contact.opted_in && !contact.unsubscribed_at : !contact.opted_in || Boolean(contact.unsubscribed_at));
-    return matchesQuery && matchesFilter;
-  }), [contacts, debouncedQuery, filter]);
-
-  const optedInCount = optedInTotal;
-  const notEligibleCount = Math.max(0, total - optedInTotal);
+  useEffect(() => {
+    fetch("/api/contacts/tags", { cache: "no-store" }).then(async (response) => {
+      const payload = await response.json();
+      if (response.ok) setTags(payload.tags || []);
+    }).catch(() => undefined);
+  }, []);
+  useEffect(() => { setPage(1); }, [debouncedQuery, filter, tagFilter]);
 
   function readFile(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     if (!file) return;
-    setFileName(file.name);
-    setImportSummary("");
-    setImportValidationError("");
-    setRows([]);
-    event.target.value = "";
+    setFileName(file.name); setImportSummary(""); setImportValidationError(""); setRows([]); event.target.value = "";
     if (file.size > 5 * 1024 * 1024) { const message = "This file is larger than 5 MB. Split it into smaller CSV files and try again."; setImportSummary(message); setImportValidationError(message); return; }
     Papa.parse<CsvRow>(file, {
-      header: true,
-      skipEmptyLines: "greedy",
+      header: true, skipEmptyLines: "greedy",
       transformHeader: (header) => header.trim().toLowerCase().replace(/\s+/g, "_"),
       complete: (result) => {
         const cleanRows = result.data.filter((row) => Object.values(row).some((value) => String(value || "").trim()));
@@ -94,133 +108,161 @@ export function ContactsScreen() {
     });
   }
 
-  function openImport() {
-    setRows([]);
-    setFileName("");
-    setConsentConfirmed(false);
-    setImportSummary("");
-    setImportValidationError("");
-    setModalOpen(true);
-  }
-
-  function openAddContact() {
-    setManualName("");
-    setManualPhone("");
-    setManualEmail("");
-    setManualTags("");
-    setManualConsentConfirmed(false);
-    setManualError("");
-    setAddModalOpen(true);
-  }
+  function openImport() { setRows([]); setFileName(""); setConsentConfirmed(false); setImportSummary(""); setImportValidationError(""); setModalOpen(true); }
+  function openAddContact() { setManualName(""); setManualPhone(""); setManualEmail(""); setManualTags(""); setManualConsentConfirmed(false); setManualError(""); setAddModalOpen(true); }
 
   async function addContact() {
-    if (!manualPhone.trim()) {
-      setManualError("A phone number with its country code is required.");
-      return;
-    }
-    setAdding(true);
-    setManualError("");
+    if (!manualPhone.trim()) { setManualError("A phone number with its country code is required."); return; }
+    setAdding(true); setManualError("");
     try {
-      const response = await fetch("/api/contacts", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: manualName,
-          phone: manualPhone,
-          email: manualEmail,
-          tags: manualTags,
-          consentConfirmed: manualConsentConfirmed,
-        }),
-      });
+      const response = await fetch("/api/contacts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: manualName, phone: manualPhone, email: manualEmail, tags: manualTags, consentConfirmed: manualConsentConfirmed }) });
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error || "Could not add contact.");
-      setAddModalOpen(false);
-      setToast(manualConsentConfirmed ? "Contact added with recorded marketing consent" : "Contact added. Marketing consent is not recorded.");
-      setQuery("");
-      setFilter("all");
-      await load();
-    } catch (err) {
-      setManualError(err instanceof Error ? err.message : "Could not add contact.");
-    } finally {
-      setAdding(false);
-    }
+      setAddModalOpen(false); setToast(manualConsentConfirmed ? "Contact added with recorded marketing consent" : "Contact added. Marketing consent is not recorded.");
+      setQuery(""); setFilter("all"); setTagFilter(""); setPage(1); await load();
+    } catch (err) { setManualError(err instanceof Error ? err.message : "Could not add contact."); }
+    finally { setAdding(false); }
+  }
+
+  function openEdit(contact: Contact) {
+    setEditContact(contact); setEditName(contact.name); setEditEmail(contact.email || ""); setEditTags((contact.tags || []).join(", ")); setEditError("");
+  }
+
+  async function saveEdit() {
+    if (!editContact) return;
+    setSavingEdit(true); setEditError("");
+    try {
+      const response = await fetch("/api/contacts", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: editContact.id, name: editName, email: editEmail, tags: editTags }) });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error || "Could not update contact.");
+      setEditContact(null); setToast("Contact details updated."); await load();
+      const tagResponse = await fetch("/api/contacts/tags", { cache: "no-store" });
+      const tagPayload = await tagResponse.json(); if (tagResponse.ok) setTags(tagPayload.tags || []);
+    } catch (err) { setEditError(err instanceof Error ? err.message : "Could not update contact."); }
+    finally { setSavingEdit(false); }
+  }
+
+  async function confirmOptOut() {
+    if (!optOutContact) return;
+    setOptingOut(true);
+    try {
+      const response = await fetch("/api/contacts", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: optOutContact.id, action: "opt_out" }) });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error || "Could not opt out contact.");
+      setToast(`${optOutContact.name} has been opted out and excluded from future campaigns.`); setOptOutContact(null); await load();
+    } catch (err) { setError(err instanceof Error ? err.message : "Could not opt out contact."); }
+    finally { setOptingOut(false); }
   }
 
   async function importContacts() {
     if (!rows.length) return;
-    setImporting(true);
-    setImportSummary("");
+    setImporting(true); setImportSummary("");
     try {
       const response = await fetch("/api/contacts/import", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ rows, consentConfirmed }) });
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error || "Import failed.");
       const invalidCount = Array.isArray(payload.invalid) ? payload.invalid.length : 0;
       const duplicateCount = Number(payload.duplicatesInFileRemoved || 0);
-      const importNotes = [
-        invalidCount ? `${formatNumber(invalidCount)} invalid rows skipped` : "",
-        duplicateCount ? `${formatNumber(duplicateCount)} duplicate rows merged` : "",
-      ].filter(Boolean);
+      const invalidRows = Array.isArray(payload.invalid) ? payload.invalid as Array<{ row: number; reason: string }> : [];
+      setSkippedRows(invalidRows);
+      const importNotes = [invalidCount ? `${formatNumber(invalidCount)} invalid rows skipped` : "", duplicateCount ? `${formatNumber(duplicateCount)} duplicate rows merged` : ""].filter(Boolean);
       setToast(`${formatNumber(payload.imported)} contacts imported${importNotes.length ? ` · ${importNotes.join(" · ")}` : ""}`);
-      setRows([]);
-      setFileName("");
-      setConsentConfirmed(false);
-      setImportValidationError("");
-      setImportSummary("");
-      setModalOpen(false);
-      await load();
+      setRows([]); setFileName(""); setConsentConfirmed(false); setImportValidationError(""); setImportSummary(""); setModalOpen(false);
+      setPage(1); await load();
+      const tagResponse = await fetch("/api/contacts/tags", { cache: "no-store" });
+      const tagPayload = await tagResponse.json(); if (tagResponse.ok) setTags(tagPayload.tags || []);
     } catch (err) { setImportSummary(err instanceof Error ? err.message : "Import failed."); }
     finally { setImporting(false); }
   }
 
-  function exportCsv() {
-    const header = ["name", "phone", "email", "opted_in", "tags"];
-    const safeCell = (value: unknown) => {
-      const raw = String(value ?? "");
-      const spreadsheetSafe = /^[\s]*[=+\-@]/.test(raw) ? `'${raw}` : raw;
-      return `"${spreadsheetSafe.replace(/"/g, '""')}"`;
-    };
-    const lines = [header.join(","), ...filtered.map((contact) => [contact.name, contact.phone, contact.email || "", contact.opted_in && !contact.unsubscribed_at ? "yes" : "no", (contact.tags || []).join(";")].map(safeCell).join(","))];
-    const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a"); link.href = url; link.download = "contacts-export.csv"; link.click(); window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  async function exportCsv() {
+    setExporting(true);
+    try {
+      const params = new URLSearchParams({ q: debouncedQuery, status: filter, tag: tagFilter });
+      const response = await fetch(`/api/contacts/export?${params.toString()}`, { cache: "no-store" });
+      if (!response.ok) { const payload = await response.json(); throw new Error(payload.error || "Could not export contacts."); }
+      const blob = await response.blob(); const url = URL.createObjectURL(blob);
+      const link = document.createElement("a"); link.href = url; link.download = "contacts-export.csv"; link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000); setToast("Filtered contacts exported.");
+    } catch (err) { setError(err instanceof Error ? err.message : "Could not export contacts."); }
+    finally { setExporting(false); }
   }
+
+  function downloadImportTemplate() {
+    const csv = "name,phone,email,tags,opted_in\r\n";
+    const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+    const link = document.createElement("a"); link.href = url; link.download = "broadcast-desk-contacts-template.csv"; link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function downloadSkippedRows() {
+    if (!skippedRows.length) return;
+    const escapeCell = (value: unknown) => { const raw = String(value ?? ""); const safe = /^[\s]*[=+\-@]/.test(raw) ? `'${raw}` : raw; return `"${safe.replace(/"/g, '""')}"`; };
+    const csv = ["row,reason", ...skippedRows.map((item) => `${item.row},${escapeCell(item.reason)}`)].join("\r\n");
+    const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+    const link = document.createElement("a"); link.href = url; link.download = "contacts-import-skipped-rows.csv"; link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  const resultStart = matchedTotal ? ((page - 1) * PAGE_SIZE) + 1 : 0;
+  const resultEnd = Math.min(page * PAGE_SIZE, matchedTotal);
 
   return (
     <>
-      <PageHeading title="Contacts" subtitle="Keep your customer list organised and track marketing consent." action={<div className="bd-contact-actions"><Button variant="secondary" onClick={openAddContact}><UserPlus size={15} /> Add contact</Button><Button onClick={openImport}><FileUp size={15} /> Import contacts</Button></div>} />
+      <PageHeading title="Contacts" subtitle="Manage your customer list, search every record and keep marketing consent accurate." action={<div className="bd-contact-actions"><Button variant="secondary" onClick={openAddContact}><UserPlus size={15} /> Add contact</Button><Button onClick={openImport}><FileUp size={15} /> Import contacts</Button></div>} />
       {error && <PageError message={error} onRetry={() => void load()} />}
+      {skippedRows.length > 0 && <div className="bd-import-skipped-banner"><div><strong>{formatNumber(skippedRows.length)} CSV row(s) were skipped.</strong><span>Download the report to see each invalid row and its reason.</span></div><Button size="sm" variant="secondary" onClick={downloadSkippedRows}><Download size={13} /> Download report</Button></div>}
       <StatGrid columns={3}>
-        <StatCard loading={loading} icon={<Users />} label="Total contacts" value={formatNumber(total)} foot="Saved in your contact list" />
-        <StatCard loading={loading} icon={<CheckCircle2 />} label="Marketing opted-in" value={formatNumber(optedInCount)} foot="Eligible for campaign audiences" />
-        <StatCard loading={loading} icon={<UserMinus />} label="Not eligible" value={formatNumber(notEligibleCount)} foot="No recorded consent or opted out" />
+        <StatCard loading={loading} icon={<Users />} label="Total contacts" value={formatNumber(total)} foot="All saved contacts" />
+        <StatCard loading={loading} icon={<CheckCircle2 />} label="Marketing opted-in" value={formatNumber(optedInTotal)} foot="Eligible for campaign audiences" />
+        <StatCard loading={loading} icon={<UserMinus />} label="Not eligible" value={formatNumber(notEligibleTotal)} foot="No recorded consent or opted out" />
       </StatGrid>
       <section className="bd-card">
-        <div className="bd-card-header"><div><div className="bd-card-title">Customer list</div><div className="bd-card-desc">{formatNumber(total)} saved contacts · Showing up to 2,000 most recent</div></div><Button variant="secondary" size="sm" onClick={exportCsv}><Download size={13} /> Export CSV</Button></div>
-        <div className="bd-campaign-toolbar">
-          <div className="bd-search-box"><Search /><input aria-label="Search contacts" placeholder="Search name, number or email" value={query} onChange={(event) => setQuery(event.target.value)} /></div>
-          <SegmentedTabs ariaLabel="Filter contacts by marketing consent" value={filter} onChange={setFilter} options={[{ id: "all", label: "All", count: total }, { id: "opted_in", label: "Opted in", count: optedInCount }, { id: "not_opted_in", label: "Not eligible", count: notEligibleCount }]} />
-          <span className="bd-campaign-result-count">{filtered.length} shown</span>
+        <div className="bd-card-header"><div><div className="bd-card-title">Customer list</div><div className="bd-card-desc">{formatNumber(total)} saved contacts · Search and filters apply across the full database</div></div><Button variant="secondary" size="sm" onClick={() => void exportCsv()} disabled={exporting || loading}><Download size={13} /> {exporting ? "Exporting…" : "Export CSV"}</Button></div>
+        <div className="bd-campaign-toolbar bd-contact-toolbar">
+          <div className="bd-search-box"><Search /><input aria-label="Search contacts" placeholder="Search name, number or email" value={query} onChange={(event) => { setQuery(event.currentTarget.value); setPage(1); }} /></div>
+          <SegmentedTabs ariaLabel="Filter contacts by marketing consent" value={filter} onChange={(value) => { setFilter(value); setPage(1); }} options={[{ id: "all", label: "All", count: total }, { id: "opted_in", label: "Opted in", count: optedInTotal }, { id: "not_opted_in", label: "Not eligible", count: notEligibleTotal }]} />
+          <select className="bd-select bd-tag-filter" aria-label="Filter contacts by tag" value={tagFilter} onChange={(event) => { setTagFilter(event.currentTarget.value); setPage(1); }}><option value="">All tags</option>{tags.map((tag) => <option key={tag} value={tag}>{tag}</option>)}</select>
+          <span className="bd-campaign-result-count">{matchedTotal ? `${formatNumber(resultStart)}–${formatNumber(resultEnd)} of ${formatNumber(matchedTotal)}` : "0 results"}</span>
         </div>
-        {loading ? <TableSkeleton columns={5} rows={5} /> : filtered.length ? <DataTable ariaLabel="Contacts table" rows={filtered} getRowId={(contact) => contact.id} columns={[
-          { id: "contact", header: "Contact", cell: (contact) => <PersonCell name={contact.name} subtitle={contact.email || "No email"} /> },
-          { id: "phone", header: "Phone number", cell: (contact) => contact.phone },
-          { id: "tags", header: "Tags", cell: (contact) => contact.tags?.length ? <div style={{ display: "flex", gap: 6 }}>{contact.tags.slice(0, 2).map((tag) => <Badge key={tag} variant="muted" className="bd-contact-tag">{tag}</Badge>)}{contact.tags.length > 2 && <span className="bd-secondary-cell">+{contact.tags.length - 2}</span>}</div> : <span className="bd-secondary-cell">No tags</span> },
-          { id: "consent", header: "Marketing consent", cell: (contact) => <StatusBadge status={contact.unsubscribed_at ? "opted out" : contact.opted_in ? "opted in" : "not opted in"} /> },
-          { id: "added", header: "Added", cell: (contact) => formatDate(contact.created_at) },
-        ]} /> : <EmptyState title="No contacts found" description={query || filter !== "all" ? "Try another search or filter." : "Add a contact manually or import a CSV. Only contacts with recorded marketing consent can be added to a campaign."} action={!query && filter === "all" ? <div className="bd-contact-empty-actions"><Button size="sm" onClick={openAddContact}><UserPlus size={13} /> Add contact</Button><Button size="sm" variant="secondary" onClick={openImport}><FileUp size={13} /> Import CSV</Button></div> : undefined} icon={<Users />} />}
+        {loading ? <TableSkeleton columns={6} rows={5} /> : contacts.length ? <>
+          <DataTable ariaLabel="Contacts table" rows={contacts} getRowId={(contact) => contact.id} columns={[
+            { id: "contact", header: "Contact", cell: (contact) => <PersonCell name={contact.name} subtitle={contact.email || "No email"} /> },
+            { id: "phone", header: "Phone number", cell: (contact) => contact.phone },
+            { id: "tags", header: "Tags", cell: (contact) => contact.tags?.length ? <div className="bd-contact-tag-list">{contact.tags.slice(0, 2).map((tag) => <Badge key={tag} variant="muted" className="bd-contact-tag">{tag}</Badge>)}{contact.tags.length > 2 && <span className="bd-secondary-cell">+{contact.tags.length - 2}</span>}</div> : <span className="bd-secondary-cell">No tags</span> },
+            { id: "consent", header: "Marketing consent", cell: (contact) => <StatusBadge status={contact.unsubscribed_at ? "opted out" : contact.opted_in ? "opted in" : "not opted in"} /> },
+            { id: "added", header: "Added", cell: (contact) => formatDate(contact.created_at) },
+            { id: "actions", header: "Actions", cell: (contact) => <div className="bd-row-actions"><Button size="sm" variant="secondary" onClick={() => openEdit(contact)} aria-label={`Edit ${contact.name}`}><Pencil size={13} /> Edit</Button>{contact.opted_in && !contact.unsubscribed_at && <Button size="sm" variant="ghost" onClick={() => setOptOutContact(contact)} aria-label={`Opt out ${contact.name}`}><UserMinus size={13} /> Opt out</Button>}</div> },
+          ]} />
+          <div className="bd-pagination"><span>Page {page} of {totalPages}</span><div><Button size="sm" variant="secondary" disabled={page <= 1 || loading} onClick={() => setPage((current) => Math.max(1, current - 1))}><ChevronLeft size={14} /> Previous</Button><Button size="sm" variant="secondary" disabled={page >= totalPages || loading} onClick={() => setPage((current) => Math.min(totalPages, current + 1))}>Next <ChevronRight size={14} /></Button></div></div>
+        </> : <EmptyState title="No contacts found" description={query || filter !== "all" || tagFilter ? "Try another search or filter." : "Add a contact manually or import a CSV. Only contacts with recorded marketing consent can be added to a campaign."} action={!query && filter === "all" && !tagFilter ? <div className="bd-contact-empty-actions"><Button size="sm" onClick={openAddContact}><UserPlus size={13} /> Add contact</Button><Button size="sm" variant="secondary" onClick={openImport}><FileUp size={13} /> Import CSV</Button></div> : <Button size="sm" variant="secondary" onClick={() => { setQuery(""); setFilter("all"); setTagFilter(""); setPage(1); }}>Clear filters</Button>} icon={<Users />} />}
       </section>
-      {addModalOpen && <Modal title="Add a contact" description="Save one customer without preparing a CSV. Enter the full international phone number." onClose={() => setAddModalOpen(false)} footer={<><Button variant="secondary" onClick={() => setAddModalOpen(false)} disabled={adding}>Cancel</Button><Button onClick={() => void addContact()} disabled={adding || !manualPhone.trim()}>{adding ? "Saving…" : <><UserPlus size={14} /> Add contact</>}</Button></>}>
+      {addModalOpen && <Modal title="Add a contact" description="Save one customer without preparing a CSV. Enter the full international phone number." onClose={() => !adding && setAddModalOpen(false)} footer={<><Button variant="secondary" onClick={() => setAddModalOpen(false)} disabled={adding}>Cancel</Button><Button onClick={() => void addContact()} disabled={adding || !manualPhone.trim()}>{adding ? "Saving…" : <><UserPlus size={14} /> Add contact</>}</Button></>}>
         <label className="bd-field"><span className="bd-field-label">Name <span className="bd-field-hint">(optional)</span></span><input className="bd-input" value={manualName} maxLength={120} onChange={(event) => setManualName(event.currentTarget.value)} placeholder="e.g. Rahul Sharma" autoComplete="name" /></label>
-        <label className="bd-field"><span className="bd-field-label">WhatsApp phone number</span><input className="bd-input" type="tel" inputMode="tel" autoComplete="tel" value={manualPhone} onChange={(event) => setManualPhone(event.currentTarget.value)} placeholder="+91 98765 43210" required aria-describedby="bd-manual-phone-hint" /><span className="bd-field-hint" id="bd-manual-phone-hint">Include + and the country code. Example: +91 for India. The number is saved in international format.</span></label>
+        <label className="bd-field"><span className="bd-field-label">WhatsApp phone number</span><input className="bd-input" type="tel" inputMode="tel" autoComplete="tel" value={manualPhone} onChange={(event) => setManualPhone(event.currentTarget.value)} placeholder="+91 98765 43210" required aria-describedby="bd-manual-phone-hint" /><span className="bd-field-hint" id="bd-manual-phone-hint">Include + and the country code. Example: +91 for India.</span></label>
         <label className="bd-field"><span className="bd-field-label">Email <span className="bd-field-hint">(optional)</span></span><input className="bd-input" type="email" autoComplete="email" maxLength={254} value={manualEmail} onChange={(event) => setManualEmail(event.currentTarget.value)} placeholder="name@example.com" /></label>
         <label className="bd-field"><span className="bd-field-label">Tags <span className="bd-field-hint">(optional)</span></span><input className="bd-input" value={manualTags} maxLength={500} onChange={(event) => setManualTags(event.currentTarget.value)} placeholder="e.g. UPSC, Foundation, 2027" /><span className="bd-field-hint">Separate tags with commas. You can add up to 20 tags.</span></label>
         <div className="bd-notice"><strong>Marketing consent</strong><br />New contacts are not eligible for campaigns by default. Only confirm consent when you have a valid record of permission.</div>
         <Checkbox isSelected={manualConsentConfirmed} onChange={setManualConsentConfirmed} size="sm">I confirm this person has explicitly agreed to receive WhatsApp marketing messages from ACQ IAS.</Checkbox>
         {manualError && <div className="bd-form-error" role="alert">{manualError}</div>}
       </Modal>}
+      {editContact && <Modal title="Edit contact" description="Update contact details and tags. This form cannot grant or restore marketing consent." onClose={() => !savingEdit && setEditContact(null)} footer={<><Button variant="secondary" onClick={() => setEditContact(null)} disabled={savingEdit}>Cancel</Button><Button onClick={() => void saveEdit()} disabled={savingEdit || !editName.trim()}>{savingEdit ? "Saving…" : "Save changes"}</Button></>}>
+        <label className="bd-field"><span className="bd-field-label">Name</span><input className="bd-input" value={editName} maxLength={120} onChange={(event) => setEditName(event.currentTarget.value)} /></label>
+        <label className="bd-field"><span className="bd-field-label">Phone number</span><input className="bd-input" value={editContact.phone} readOnly /></label>
+        <label className="bd-field"><span className="bd-field-label">Email</span><input className="bd-input" type="email" value={editEmail} maxLength={254} onChange={(event) => setEditEmail(event.currentTarget.value)} /></label>
+        <label className="bd-field"><span className="bd-field-label">Tags</span><input className="bd-input" value={editTags} maxLength={500} onChange={(event) => setEditTags(event.currentTarget.value)} placeholder="UPSC, Foundation, 2027" /><span className="bd-field-hint">Separate tags with commas.</span></label>
+        <div className="bd-notice">Marketing consent: <strong>{editContact.unsubscribed_at ? "Opted out" : editContact.opted_in ? "Opted in" : "Not recorded"}</strong>. Consent status is managed separately to preserve the opt-out record.</div>
+        {editError && <div className="bd-form-error" role="alert">{editError}</div>}
+      </Modal>}
+      {optOutContact && <Modal title="Opt out this contact?" description="This action immediately removes the contact from future campaign audiences. It does not delete their history." onClose={() => !optingOut && setOptOutContact(null)} footer={<><Button variant="secondary" onClick={() => setOptOutContact(null)} disabled={optingOut}>Keep opted in</Button><Button onClick={() => void confirmOptOut()} disabled={optingOut}>{optingOut ? "Updating…" : "Confirm opt out"}</Button></>}>
+        <div className="bd-contact-optout-summary"><PersonCell name={optOutContact.name} subtitle={optOutContact.phone} /><StatusBadge status="opted in" /></div>
+        <div className="bd-notice">The contact's consent will be set to inactive and the opt-out timestamp recorded. To respect this choice, the app will not automatically re-subscribe this contact later.</div>
+      </Modal>}
       {modalOpen && <Modal title="Import contacts" description="Upload a CSV with customer details. Phone numbers must include their country code." onClose={() => setModalOpen(false)} footer={<><Button variant="secondary" onClick={() => setModalOpen(false)}>Cancel</Button><Button onClick={() => void importContacts()} disabled={!rows.length || importing || Boolean(importValidationError)}>{importing ? "Importing…" : `Import ${formatNumber(rows.length)} rows`}</Button></>}>
         <label className="bd-field"><span className="bd-field-label">CSV file</span><input className="bd-input" type="file" accept=".csv,text/csv" onChange={readFile} /></label>
+        <div className="bd-import-template-help"><span className="bd-field-hint">Need the right column names?</span><Button size="sm" variant="secondary" onClick={downloadImportTemplate}><Download size={13} /> Download CSV template</Button></div>
         {fileName && <div className="bd-notice"><strong>{fileName}</strong><br />{formatNumber(rows.length)} data rows found. Expected columns: <code>name, phone, email, tags, opted_in</code>. Any extra columns are stored as custom fields.</div>}
+        {rows.length > 0 && <div className="bd-import-preview"><strong>Preview · first {Math.min(5, rows.length)} rows</strong><div className="bd-table-wrap"><table className="bd-data-table"><thead><tr>{Object.keys(rows[0]).slice(0, 5).map((key) => <th key={key}>{key}</th>)}</tr></thead><tbody>{rows.slice(0, 5).map((row, index) => <tr key={index}>{Object.keys(rows[0]).slice(0, 5).map((key) => <td key={key}>{String(row[key] ?? "") || "—"}</td>)}</tr>)}</tbody></table></div></div>}
         <Checkbox isSelected={consentConfirmed} onChange={setConsentConfirmed} size="sm" className="bd-consent-checkbox">I confirm the contacts being marked as opted in have given permission to receive WhatsApp marketing messages. Rows explicitly marked no/false remain opted out.</Checkbox>
         <div className="bd-field-hint">A row can also be opted in using an <code>opted_in</code>, <code>optin</code> or <code>consent</code> column containing yes/true/1. Do not mark contacts as opted in without valid permission.</div>
         {importSummary && <div className="bd-notice">{importSummary}</div>}

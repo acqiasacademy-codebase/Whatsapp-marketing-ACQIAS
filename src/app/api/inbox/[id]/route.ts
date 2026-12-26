@@ -16,7 +16,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
       { data: messages, error: messageError },
       { data: latestInbound, error: latestInboundError },
     ] = await Promise.all([
-      auth.db.from("contacts").select("id,name,phone,email,opted_in").eq("id", conversation.contact_id).single(),
+      auth.db.from("contacts").select("id,name,phone,email,opted_in,unsubscribed_at").eq("id", conversation.contact_id).single(),
       auth.db.from("messages").select("id,direction,message_type,body,status,created_at,wamid,error_message").eq("conversation_id", id).order("created_at", { ascending: false }).limit(300),
       auth.db.from("messages").select("created_at").eq("conversation_id", id).eq("direction", "inbound").order("created_at", { ascending: false }).limit(1).maybeSingle(),
     ]);

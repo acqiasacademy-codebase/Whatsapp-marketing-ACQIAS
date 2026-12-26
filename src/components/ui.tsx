@@ -41,7 +41,7 @@ export function Toast({ message, onClose }: { message: string; onClose: () => vo
   return <div className="bd-toast" role="status" aria-live="polite"><span>{message}</span><button type="button" onClick={onClose} aria-label="Dismiss notification"><X size={15} /></button></div>;
 }
 
-export function Modal({ title, description, onClose, children, footer }: { title: string; description?: string; onClose: () => void; children: React.ReactNode; footer?: React.ReactNode }) {
+export function Modal({ title, description, onClose, children, footer, className = "" }: { title: string; description?: string; onClose: () => void; children: React.ReactNode; footer?: React.ReactNode; className?: string }) {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
     window.addEventListener("keydown", onKeyDown);
@@ -49,7 +49,7 @@ export function Modal({ title, description, onClose, children, footer }: { title
   }, [onClose]);
   return (
     <div className="bd-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-      <section className="bd-modal" role="dialog" aria-modal="true" aria-labelledby="bd-modal-title" tabIndex={-1}>
+      <section className={`bd-modal${className ? ` ${className}` : ""}`} role="dialog" aria-modal="true" aria-labelledby="bd-modal-title" tabIndex={-1}>
         <header className="bd-modal-header">
           <div><h2 id="bd-modal-title">{title}</h2>{description && <p>{description}</p>}</div>
           <button type="button" className="bd-icon-button" onClick={onClose} aria-label="Close dialog"><X size={18} /></button>
