@@ -90,7 +90,7 @@ Open `.env.local` and fill in the values described below. Never commit this file
 3. Copy the Project URL into `NEXT_PUBLIC_SUPABASE_URL`.
 4. Copy the publishable key into `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`.
 5. Copy the server-side service-role/secret key into `SUPABASE_SERVICE_ROLE_KEY`. This key must never be exposed to the browser.
-6. Open **SQL Editor** and run `supabase/migrations/001_initial_schema.sql`, followed by `supabase/migrations/002_worker_recovery.sql`. If you already ran migration 001, run only migration 002 now.
+6. Open **SQL Editor** and run `supabase/migrations/001_initial_schema.sql`, followed by `supabase/migrations/002_worker_recovery.sql` and `supabase/migrations/003_service_role_table_privileges.sql`. If migration 001 is already installed, run migrations 002 and 003.
 7. Open **Authentication → Users** and create one administrator user with email and password. Public sign-up is not implemented in this app.
 8. In Supabase Auth URL Configuration, add your local URL (for example `http://localhost:3000`) and your production URL to the allowed redirect/site URL configuration.
 
@@ -133,7 +133,7 @@ Use the Graph API version configured in `.env.local` instead of `v27.0` if Meta 
 
 ### Templates
 
-Create and submit message templates for review in Meta Business Manager. In Broadcast Desk, open **Templates → Sync from Meta**. Only templates with status `APPROVED` can start campaigns.
+Create and submit message templates for review in Meta Business Manager. In Broadcast Desk, open **Templates → Sync from Meta**. The sync reads every page from the configured WABA and stores the returned templates in Supabase. Pending and rejected templates remain visible for status tracking; only templates with status `APPROVED` can start campaigns.
 
 The first version intentionally supports templates with:
 
@@ -294,6 +294,12 @@ Make sure `npm run worker` is running and the worker has the same Supabase and W
 
 **Messages fail**  
 Open Supabase `campaign_recipients` and inspect `error_message`. Check template approval, recipient phone format, recipient eligibility, token permissions and Meta account messaging limits.
+
+**Template sync fails or imports zero templates**  
+Confirm that `WHATSAPP_BUSINESS_ACCOUNT_ID` is the WABA ID (not the Phone Number ID or Business Portfolio ID), that the templates appear under that same account in WhatsApp Manager, and that the server-side token has `whatsapp_business_management` permission and access to the WABA. Only approved templates can be used to start campaigns; pending and rejected templates remain visible for status tracking. See the [Meta message templates API reference](https://developers.facebook.com/docs/graph-api/reference/whats-app-business-account/message_templates/).
+
+**Template sync reports a Supabase permission error**  
+Run `supabase/migrations/003_service_role_table_privileges.sql` in the Supabase SQL Editor. The server-side `service_role` needs PostgreSQL table privileges in addition to RLS bypass.
 
 **Webhook verification fails**  
 The verify token must match exactly. For POST signature validation, `META_APP_SECRET` must be the Meta app's App Secret. Use a public HTTPS callback URL.
