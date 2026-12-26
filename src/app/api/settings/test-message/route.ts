@@ -156,7 +156,7 @@ export async function POST(request: Request) {
 
     const sentAt = new Date().toISOString();
     const bodyText = components.find((component) => component.type === "BODY")?.text || template.name;
-    const preview = bodyText.replace(/\{\{\s*(\d+)\s*\}\}/g, (_match, index: string) => parameters[Number(index) - 1] || "").slice(0, 4096);
+    const preview = bodyText.replace(/\{\{\s*(\d+)\s*\}\}/g, (_match: string, index: string) => parameters[Number(index) - 1] || "").slice(0, 4096);
     const { error: saveError } = await auth.db.from("messages").insert({
       contact_id: contact.id,
       wamid,
