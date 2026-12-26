@@ -89,6 +89,8 @@ code { padding: 2px 6px; border: 1px solid var(--bd-border); border-radius: 6px;
 
 /* ───────── Typography ───────── */
 .bd-page-heading { display: flex; align-items: flex-end; justify-content: space-between; gap: 22px; margin: 0 0 22px; }
+.bd-contact-actions, .bd-contact-empty-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; }
+.bd-contact-empty-actions { justify-content: center; }
 .bd-page-title { margin: 0; color: var(--bd-text); font-size: clamp(26px, 3vw, 32px); font-weight: 650; letter-spacing: -.04em; line-height: 1.1; }
 .bd-page-subtitle { max-width: 640px; margin: 8px 0 0; color: var(--bd-muted); font-size: 14px; line-height: 1.55; }
 .bd-card-title { color: var(--bd-text); font-size: 17px; font-weight: 600; letter-spacing: -.025em; }
@@ -263,6 +265,24 @@ a:hover > .bd-round-arrow, a.bd-round-arrow:hover { background: var(--bd-ink); c
 .bd-template-foot { display: flex; align-items: center; justify-content: space-between; margin-top: 14px; color: var(--bd-faint); font-size: 12px; }
 
 /* Settings */
+
+.bd-test-message-card { margin-bottom: 14px; }
+.bd-test-message-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-top: 18px; }
+.bd-test-template-preview { display: grid; gap: 10px; margin-top: 18px; padding: 15px; border: 1px solid var(--bd-border); border-radius: 14px; background: var(--bd-surface-muted); }
+.bd-test-template-preview .bd-template-bubble { margin: 0; max-width: min(100%, 560px); white-space: pre-wrap; overflow-wrap: anywhere; }
+.bd-test-variable-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 6px; }
+.bd-test-consent { display: flex; align-items: flex-start; gap: 9px; margin-top: 16px; color: var(--bd-text-soft); font-size: 12.5px; line-height: 1.55; cursor: pointer; }
+.bd-test-consent input { flex: 0 0 auto; width: 16px; height: 16px; margin: 1px 0 0; accent-color: var(--bd-accent); }
+.bd-test-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 14px; }
+.bd-test-result { display: flex; gap: 12px; margin-top: 18px; padding: 15px; border: 1px solid var(--bd-border); border-radius: 14px; background: var(--bd-surface-muted); }
+.bd-test-result-icon { display: grid; flex: 0 0 34px; width: 34px; height: 34px; place-items: center; border-radius: 10px; background: var(--bd-surface); color: var(--bd-text); }
+.bd-test-result-content { min-width: 0; flex: 1; }
+.bd-test-result-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; }
+.bd-test-result-heading strong { color: var(--bd-text); font-size: 13px; }
+.bd-test-result-content p { margin: 7px 0; color: var(--bd-text-soft); font-size: 12.5px; line-height: 1.6; }
+.bd-test-result-meta { overflow-wrap: anywhere; color: var(--bd-muted); font-size: 11px; }
+.bd-test-result-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+
 .bd-settings-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
 .bd-setting-card { padding: 22px; }
 .bd-setting-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; }
@@ -401,6 +421,7 @@ body:has(.bd-login-shell) { overflow: hidden; }
   .bd-topbar { min-height: 56px; }
     .bd-page-heading { align-items: flex-start; flex-direction: column; gap: 14px; margin-bottom: 18px; }
   .bd-page-heading > :last-child { align-self: flex-start; }
+  .bd-contact-actions { width: 100%; }
   .bd-stats-grid, .bd-stats-grid.bd-three-up { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   .bd-stat-card { padding: 16px; }
   .bd-stat-value { font-size: 26px; margin-top: 12px; }
@@ -408,7 +429,7 @@ body:has(.bd-login-shell) { overflow: hidden; }
   .bd-card-header { padding: 16px 16px 6px; }
   .bd-card-body { padding: 12px 16px 16px; }
   .bd-data-table td:first-child, .bd-data-table th:first-child { padding-left: 16px; }
-  .bd-template-grid, .bd-settings-grid, .bd-setting-tiles { grid-template-columns: 1fr; }
+  .bd-template-grid, .bd-settings-grid, .bd-setting-tiles, .bd-test-message-grid, .bd-test-variable-grid { grid-template-columns: 1fr; }
   .bd-inbox-layout { position: relative; min-height: calc(100dvh - 190px); grid-template-columns: minmax(0, 1fr); }
   .bd-inbox-list { min-height: 440px; border-right: 0; }
   .bd-chat-panel { display: none; min-height: calc(100dvh - 190px); margin: 8px; }

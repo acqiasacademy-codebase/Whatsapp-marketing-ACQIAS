@@ -20,6 +20,7 @@ export async function GET() {
       db.from("messages").select("id", { count: "exact", head: true }).eq("direction", "outbound").eq("status", "failed"),
       db.from("campaigns").select("id,name,status,total_recipients,sent_count,delivered_count,read_count,failed_count,created_at").order("created_at", { ascending: false }).limit(5),
     ]);
+
     const errors = [contacts, eligible, campaigns, outbound, delivered, read, failed, recentCampaigns].filter((result) => result.error);
     if (errors.length) throw errors[0].error;
 

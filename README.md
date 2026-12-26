@@ -4,7 +4,7 @@
 
 ## Interface update (v2.0 — soft-card UI)
 
-The whole interface was redesigned: rounded white cards on a quiet canvas, ink-black primary actions, a subtle green accent, pill tabs and tags, and hatched chart tracks. The login page and sidebar are fixed to the device height and never scroll. The interface uses no drop shadows. Application flows, API routes, Supabase access, Meta webhooks, campaign queueing and the worker are unchanged.
+The whole interface uses rounded white cards on a quiet canvas, ink-black primary actions, a subtle green accent, pill tabs and tags, and hatched chart tracks. The login page and sidebar are fixed to the device height and never scroll. The interface uses no drop shadows. The Settings page includes a controlled test-message flow for sending one approved template to an opted-in contact and checking webhook delivery status.
 
 Design tokens and component conventions are documented in `docs/design-system.md`. The app uses its own plain CSS (`src/app/globals.css`) and native React controls; there is no Tailwind or component library, and Geist is the only added font package.
 
@@ -25,11 +25,13 @@ A private, single-company WhatsApp Marketing Manager. It is intentionally **not*
 
 - Admin login using Supabase Auth (no public sign-up screen)
 - Dashboard with contact, campaign and message totals
-- CSV contact import, search, tags and consent tracking
+- Manual single-contact creation and CSV contact import, search, tags and consent tracking
 - Meta-approved WhatsApp template sync
 - Campaign creation using positional body variables such as `{{1}}` and `{{2}}`
 - Supabase-backed campaign queue and a separate Node worker for sending
 - WhatsApp inbox for incoming conversations and manual text replies
+- Settings test-message sender using an approved template and an opted-in contact
+- Delivery/read status tracking for test sends through the WhatsApp webhook
 - 24-hour customer service-window guard for free-form replies
 - Message status webhooks: sent, delivered, read and failed
 - Campaign reports and CSV export
@@ -185,7 +187,17 @@ Rohan Das,+14155550123,rohan@example.com,leads,no,San Francisco
 
 Contacts without active recorded marketing consent are excluded from campaign audiences. A customer sending a regular inbound message is not automatically treated as having opted in to promotional campaigns.
 
-## 7. Campaign flow
+## 7. Test a WhatsApp message
+
+1. Sync approved templates from the Templates page.
+2. Make sure the intended test recipient exists in Contacts and has active, recorded WhatsApp consent.
+3. Open Settings, choose the opted-in contact and an approved template, and enter any required numbered body variables.
+4. Confirm the recipient has agreed to receive messages, then send the test.
+5. The app shows Meta acceptance immediately and updates to delivered, read or failed when the `messages` webhook event arrives.
+
+This is a real WhatsApp send, not a sandbox preview. The test tool only lists contacts marked opted-in and not unsubscribed. It does not send arbitrary free-form text; approved templates are used so the test can start a business-initiated conversation outside the 24-hour customer service window. Delivery-status tracking requires the Meta webhook `messages` field to be subscribed and reachable over HTTPS.
+
+## 8. Campaign flow
 
 1. Import contacts and record their marketing consent.
 2. Sync approved templates from Meta.
@@ -197,7 +209,7 @@ Contacts without active recorded marketing consent are excluded from campaign au
 
 Current implementation uses all active opted-in contacts as the audience. It does not yet support tag-specific audiences, scheduling, pause/resume, media uploads or recipient-level retry controls.
 
-## 8. Inbox rules
+## 9. Inbox rules
 
 - Incoming WhatsApp messages create/update a contact, conversation and message record.
 - The inbox displays text content and a descriptive placeholder for received media messages (it does not yet download or preview media files).
@@ -206,7 +218,7 @@ Current implementation uses all active opted-in contacts as the audience. It doe
 - Outside that window, use an approved template campaign to initiate contact.
 - The app does not include chatbot flows or automatic AI replies; customer messaging is operator-driven.
 
-## 9. Production deployment (Cloudflare)
+## 10. Production deployment (Cloudflare)
 
 The web app deploys to **Cloudflare Workers** using the [OpenNext Cloudflare adapter](https://opennext.js.org/cloudflare) (`@opennextjs/cloudflare`). Cloudflare's current Next.js path is Workers with static assets; Cloudflare Pages is not used for server-rendered Next.js apps, and the Git-connected dashboard flow is Workers Builds. The arrangement is:
 
@@ -248,7 +260,7 @@ Set the same Supabase and WhatsApp server-side values in the worker's own enviro
 
 After deploying, update the Meta webhook callback to `https://YOUR_DOMAIN/api/webhooks/whatsapp`, verify it, and subscribe to `messages`. Test with a small internal opted-in list and a template before sending to a larger audience.
 
-## 10. Important operational notes
+## 11. Important operational notes
 
 - WhatsApp pricing, template categories, messaging limits, token rules and Graph API versions are controlled by Meta and may change. Check Meta's current documentation before launch.
 - Delivery status is event-driven and may not be immediate. “Sent” means accepted by the API; it is not equivalent to delivered.

@@ -182,7 +182,7 @@ export function DashboardScreen() {
           <div className="bd-quick-list">
             <Link href="/contacts" className="bd-quick-tile">
               <span className="bd-quick-icon tone-blue"><Contact aria-hidden="true" /></span>
-              <span className="bd-quick-text"><strong>Import contacts</strong><small>Add customers from a CSV file</small></span>
+              <span className="bd-quick-text"><strong>Manage contacts</strong><small>Add one contact or import a CSV file</small></span>
               <span className="bd-round-arrow"><ArrowUpRight aria-hidden="true" /></span>
             </Link>
             <Link href="/campaigns" className="bd-quick-tile">
