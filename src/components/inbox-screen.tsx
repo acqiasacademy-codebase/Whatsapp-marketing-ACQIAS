@@ -1,15 +1,24 @@
 "use client";
 
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
-import { ChevronLeft, MessageCircle, RefreshCw, Search, Send, ShieldAlert } from "lucide-react";
+import { ChevronLeft, FileText, MessageCircle, RefreshCw, Search, Send, ShieldAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { EmptyState, PageHeading, PageError, Toast, formatTime } from "@/components/ui";
 import { Input } from "@/components/ui/input";
 import { useDebouncedValue } from "@/lib/use-debounced-value";
+import { Select, SelectItem } from "@/components/ui/select";
+import { Checkbox } from "@/components/ui/checkbox";
 
-type Contact = { id: string; name: string; phone: string; email?: string | null };
+type Contact = { id: string; name: string; phone: string; email?: string | null; opted_in?: boolean; unsubscribed_at?: string | null };
 type Conversation = { id: string; contact_id: string; unread_count: number; last_message_at: string | null; last_message_preview: string | null; contact: Contact | null };
 type Message = { id: string; direction: "inbound" | "outbound"; message_type: string; body: string; status: string; created_at: string; wamid?: string | null; error_message?: string | null };
+type InboxTemplate = { id: string; name: string; language: string; status: string; components: Array<{ type?: string; format?: string; text?: string }> };
+
+function countTemplateVariables(template: InboxTemplate | undefined) {
+  const body = template?.components?.find((component) => component.type === "BODY")?.text || "";
+  const indexes = (body.match(/\{\{\s*\d+\s*\}\}/g) || []).map((value) => Number(value.replace(/[{}\s]/g, "")));
+  return indexes.length ? Math.max(...indexes) : 0;
+}
 
 export function InboxScreen() {
   const [conversations, setConversations] = useState<Conversation[]>([]);
@@ -25,6 +34,14 @@ export function InboxScreen() {
   const [conversationError, setConversationError] = useState("");
   const [sendError, setSendError] = useState("");
   const [toast, setToast] = useState("");
+  const [templateMode, setTemplateMode] = useState(false);
+  const [templates, setTemplates] = useState<InboxTemplate[]>([]);
+  const [templatesLoading, setTemplatesLoading] = useState(false);
+  const [selectedTemplateId, setSelectedTemplateId] = useState("");
+  const [templateParameters, setTemplateParameters] = useState<string[]>([]);
+  const [templateConsentConfirmed, setTemplateConsentConfirmed] = useState(false);
+  const [templateSending, setTemplateSending] = useState(false);
+  const [templateError, setTemplateError] = useState("");
   const [mobileChatOpen, setMobileChatOpen] = useState(false);
   const debouncedSearch = useDebouncedValue(search, 200);
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -182,6 +199,81 @@ export function InboxScreen() {
     }
   }
 
+  const selectedTemplate = templates.find((template) => template.id === selectedTemplateId);
+  const templateVariableCount = countTemplateVariables(selectedTemplate);
+
+  async function openTemplateComposer() {
+    setTemplateMode(true);
+    setTemplateError("");
+    setTemplateConsentConfirmed(false);
+    if (templates.length) return;
+    setTemplatesLoading(true);
+    try {
+      const response = await fetch("/api/templates", { cache: "no-store" });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error || "Could not load approved templates.");
+      const approved = (payload.templates || []).filter((template: InboxTemplate) => template.status === "APPROVED");
+      setTemplates(approved);
+      if (approved.length) {
+        setSelectedTemplateId(approved[0].id);
+        setTemplateParameters(Array.from({ length: countTemplateVariables(approved[0]) }, () => ""));
+      }
+    } catch (err) { setTemplateError(err instanceof Error ? err.message : "Could not load templates."); }
+    finally { setTemplatesLoading(false); }
+  }
+
+  function chooseTemplate(id: string) {
+    const template = templates.find((item) => item.id === id);
+    setSelectedTemplateId(id);
+    setTemplateParameters(Array.from({ length: countTemplateVariables(template) }, () => ""));
+    setTemplateError("");
+  }
+
+  async function sendTemplateReply() {
+    if (!selectedId || !selectedTemplateId || !templateConsentConfirmed) return;
+    if (templateParameters.length !== templateVariableCount || templateParameters.some((value) => !value.trim())) {
+      setTemplateError("Complete every template variable before sending."); return;
+    }
+    if (sendingRef.current) return;
+    sendingRef.current = true;
+    setTemplateSending(true); setTemplateError("");
+    const conversationId = selectedId;
+    const optimisticId = `optimistic-template-${Date.now()}`;
+    const templateBody = selectedTemplate?.components?.find((component) => component.type === "BODY")?.text || selectedTemplate?.name || "Template message";
+    const preview = templateBody.replace(/\{\{\s*(\d+)\s*\}\}/g, (_match, index: string) => templateParameters[Number(index) - 1] || "");
+    const optimistic: Message = { id: optimisticId, direction: "outbound", message_type: "template", body: preview, status: "sending", created_at: new Date().toISOString() };
+    setMessages((current) => [...current, optimistic]);
+    try {
+      const response = await fetch(`/api/inbox/${conversationId}/template-messages`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ templateId: selectedTemplateId, parameters: templateParameters, consentConfirmed: templateConsentConfirmed }) });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error || "Template message could not be sent.");
+      if (payload.accepted && !payload.message) {
+        const accepted: Message = { ...optimistic, id: `accepted-${payload.wamid}`, wamid: payload.wamid, status: "sent · history not saved", created_at: payload.sentAt || optimistic.created_at };
+        acceptedLocalMessagesRef.current[conversationId] = [...(acceptedLocalMessagesRef.current[conversationId] || []), accepted];
+        setMessages((current) => current.map((message) => message.id === optimisticId ? accepted : message));
+        setToast("WhatsApp accepted the template, but local history could not be saved. Do not resend it.");
+      } else if (payload.message) {
+        setMessages((current) => current.map((message) => message.id === optimisticId ? payload.message : message));
+        setToast("Template message sent.");
+      } else {
+        throw new Error("Meta response did not include a saved message. Refresh the conversation before retrying.");
+      }
+      setTemplateMode(false); setTemplateConsentConfirmed(false); setTemplateParameters([]); void loadConversations();
+    } catch (err) {
+      setMessages((current) => current.filter((message) => message.id !== optimisticId));
+      setTemplateError(err instanceof Error ? err.message : "Template message could not be sent.");
+    } finally {
+      sendingRef.current = false; setTemplateSending(false);
+      if (selectedIdRef.current && selectedIdRef.current !== conversationId) void loadMessages(selectedIdRef.current);
+    }
+  }
+
+  const quickReplies = [
+    "Thank you for contacting ACQ IAS. How may we assist you?",
+    "Our team will get back to you shortly.",
+    "Please share your name and preferred course so we can guide you.",
+  ];
+
   return (
     <>
       <PageHeading title="WhatsApp inbox" subtitle="View incoming customer messages and reply while the 24-hour service window is open." action={<Button variant="secondary" onClick={() => { void loadConversations(); if (selectedId) void loadMessages(selectedId); }} disabled={loading}><RefreshCw size={15} /> Refresh</Button>} />
@@ -190,7 +282,7 @@ export function InboxScreen() {
         <aside className="bd-inbox-list">
           <div className="bd-inbox-list-head"><div className="bd-card-title" style={{ marginBottom: 14 }}>Conversations <span style={{ color: "var(--bd-faint)", fontWeight: 500 }}>({conversations.length})</span></div><div className="bd-search-box" style={{ minWidth: 0 }}><Search /><input aria-label="Search conversations" placeholder="Search conversations" value={search} onChange={(event) => setSearch(event.target.value)} /></div></div>
           <div className="bd-inbox-threads">
-            {loading ? <div className="bd-inbox-loading"><span /><span /><span /><span /></div> : visibleConversations.map((conversation) => <button type="button" key={conversation.id} className={`bd-thread ${selectedId === conversation.id ? "is-active" : ""}`} aria-pressed={selectedId === conversation.id} onClick={() => { setSelectedId(conversation.id); setMobileChatOpen(true); }}>
+            {loading ? <div className="bd-inbox-loading"><span /><span /><span /><span /></div> : visibleConversations.map((conversation) => <button type="button" key={conversation.id} className={`bd-thread ${selectedId === conversation.id ? "is-active" : ""}`} aria-pressed={selectedId === conversation.id} onClick={() => { setSelectedId(conversation.id); setMobileChatOpen(true); setTemplateMode(false); setTemplateError(""); }}>
               <div className="bd-thread-avatar">{(conversation.contact?.name || "?").slice(0, 1).toUpperCase()}</div>
               <div className="bd-thread-main"><div className="bd-thread-line"><span className="bd-thread-name">{conversation.contact?.name || "Unknown contact"}</span><span className="bd-thread-time">{formatTime(conversation.last_message_at)}</span></div><div className="bd-thread-preview">{conversation.last_message_preview || conversation.contact?.phone}</div></div>
               {conversation.unread_count > 0 && <span className="bd-unread">{conversation.unread_count}</span>}
@@ -207,11 +299,23 @@ export function InboxScreen() {
               <div ref={bottomRef} />
             </div>
             {sendError && <div className="bd-chat-send-error" role="alert">{sendError} Your draft has been restored; review it and try again.</div>}
+            {windowOpen && <div className="bd-quick-replies" aria-label="Quick replies">{quickReplies.map((reply) => <button type="button" key={reply} className="bd-quick-reply" onClick={() => { setText(reply); setSendError(""); }}>{reply.length > 43 ? `${reply.slice(0, 40)}…` : reply}</button>)}</div>}
             <form className="bd-chat-compose" onSubmit={sendMessage}>
-              <Input className="bd-w-full" value={text} onChange={(value) => { setText(value); setSendError(""); }} placeholder={windowOpen ? "Write a reply…" : "24-hour window closed"} isDisabled={!windowOpen || sending} />
-              <Button type="submit" disabled={!windowOpen || !text.trim() || sending}>{sending ? "Sending…" : <><Send size={14} /> Send</>}</Button>
+              <Input className="bd-w-full" value={text} onChange={(value) => { setText(value); setSendError(""); }} placeholder={windowOpen ? "Write a reply…" : "24-hour window closed — use a template"} isDisabled={!windowOpen || sending || templateSending} />
+              <Button variant="secondary" type="button" onClick={() => { if (!templateMode) void openTemplateComposer(); else setTemplateMode(false); }} disabled={!selectedConversation.contact?.opted_in || Boolean(selectedConversation.contact?.unsubscribed_at) || sending || templateSending}><FileText size={14} /> Template</Button>
+              <Button type="submit" disabled={!windowOpen || !text.trim() || sending || templateSending}>{sending ? "Sending…" : <><Send size={14} /> Send</>}</Button>
             </form>
-            {!windowOpen && <div className="bd-chat-foot"><div className="bd-notice" style={{ display: "flex", gap: 8, alignItems: "center" }}><ShieldAlert size={15} /> The 24-hour customer service window is closed. Use an approved template from Campaigns to contact this customer.</div></div>}
+            {templateMode && <div className="bd-inbox-template-panel">
+              <div className="bd-inbox-template-head"><div><strong>Send approved template</strong><div className="bd-field-hint">Used to start or resume a conversation outside the 24-hour reply window.</div></div><Button size="sm" variant="ghost" onClick={() => setTemplateMode(false)}>Close</Button></div>
+              {templatesLoading ? <div className="bd-field-hint">Loading approved templates…</div> : !templates.length ? <div className="bd-notice">No approved templates found. Sync templates from the Templates page first.</div> : <>
+                <label className="bd-field"><span className="bd-field-label">Approved template</span><Select selectedKey={selectedTemplateId} onSelectionChange={(value) => chooseTemplate(value || "")}><option value="">Choose a template</option>{templates.map((template) => <SelectItem id={template.id} key={template.id}>{template.name} · {template.language}</SelectItem>)}</Select></label>
+                {templateParameters.map((value, index) => <label className="bd-field" key={`${selectedTemplateId}-${index}`}><span className="bd-field-label">Variable {`{{${index + 1}}}`}</span><Input className="bd-w-full" value={value} onChange={(nextValue) => setTemplateParameters((current) => current.map((item, itemIndex) => itemIndex === index ? nextValue : item))} placeholder={`Value for {{${index + 1}}}`} /></label>)}
+                <Checkbox isSelected={templateConsentConfirmed} onChange={setTemplateConsentConfirmed} size="sm">I confirm this contact has active permission to receive this WhatsApp message.</Checkbox>
+                <div className="bd-inbox-template-actions"><Button onClick={() => void sendTemplateReply()} disabled={templateSending || !selectedTemplateId || !templateConsentConfirmed || templateParameters.some((value) => !value.trim())}>{templateSending ? "Sending…" : <><Send size={14} /> Send template</>}</Button></div>
+              </>}
+              {templateError && <div className="bd-form-error" role="alert">{templateError}</div>}
+            </div>}
+            {!windowOpen && <div className="bd-chat-foot"><div className="bd-notice" style={{ display: "flex", gap: 8, alignItems: "center" }}><ShieldAlert size={15} /> The 24-hour customer service window is closed. You can send an approved template if this contact has active recorded consent.</div></div>}
           </> : <div style={{ flex: 1, display: "grid", placeItems: "center" }}><EmptyState title="Select a conversation" description="Choose a customer from the list to view their message history." /></div>}
         </div>
       </section>
