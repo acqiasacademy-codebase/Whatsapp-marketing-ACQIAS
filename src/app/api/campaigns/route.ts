@@ -53,11 +53,44 @@ export async function POST(request: Request) {
     if (header?.text && /\{\{[^}]+\}\}/.test(header.text)) return jsonError("Dynamic header variables are not supported yet.", 400);
     const bodyVariableCount = getBodyVariableCount(components);
     if (mapping.length !== bodyVariableCount || mapping.some((value) => !value)) return jsonError(`Map all ${bodyVariableCount} body variable(s) before starting this campaign.`, 400);
-    if (components.some((component) => component.type === "HEADER" && component.format && component.format !== "TEXT")) {
-      return jsonError("This campaign sender currently supports text headers only. Choose a template without an image, video or document header.", 400);
+    const mediaHeaderFormat = header?.format && ["IMAGE", "VIDEO", "DOCUMENT"].includes(header.format)
+      ? header.format.toLowerCase() as "image" | "video" | "document"
+      : null;
+    const headerMediaUrl = typeof body.headerMediaUrl === "string" ? body.headerMediaUrl.trim() : "";
+    if (mediaHeaderFormat) {
+      if (!headerMediaUrl) return jsonError(`Add a public HTTPS ${mediaHeaderFormat} URL for this template's header media.`, 400);
+      try {
+        const mediaUrl = new URL(headerMediaUrl);
+        if (mediaUrl.protocol !== "https:") return jsonError("Header media must use a publicly accessible HTTPS URL.", 400);
+      } catch {
+        return jsonError("Enter a valid publicly accessible HTTPS URL for the header media.", 400);
+      }
+    } else if (headerMediaUrl) {
+      return jsonError("This template does not use an image, video or document header.", 400);
     }
-    const buttons = components.find((component) => component.type === "BUTTONS") as (TemplateComponent & { buttons?: Array<{ url?: string }> }) | undefined;
-    if (buttons?.buttons?.some((button) => button.url && /\{\{[^}]+\}\}/.test(button.url))) return jsonError("Dynamic URL button variables are not supported yet.", 400);
+    const buttonsComponent = components.find((component) => component.type === "BUTTONS") as (TemplateComponent & { buttons?: Array<{ type?: string; text?: string; url?: string }> }) | undefined;
+    const dynamicUrlButtons: Array<{ buttonIndex: number }> = [];
+    for (const [buttonIndex, button] of (buttonsComponent?.buttons || []).entries()) {
+      if (String(button.type || "").toUpperCase() !== "URL" || !button.url) continue;
+      const placeholders = button.url.match(/\{\{\s*([^}]+?)\s*\}\}/g) || [];
+      if (!placeholders.length) continue;
+      if (placeholders.length !== 1 || !/^\{\{\s*\d+\s*\}\}$/.test(placeholders[0])) {
+        return jsonError(`CTA button ${buttonIndex + 1} must use one numbered URL placeholder such as {{1}}.`, 400);
+      }
+      dynamicUrlButtons.push({ buttonIndex });
+    }
+    const buttonVariableMapping = Array.isArray(body.buttonVariableMapping)
+      ? body.buttonVariableMapping.map((entry) => {
+          const item = entry && typeof entry === "object" ? entry as Record<string, unknown> : {};
+          return { buttonIndex: Number(item.buttonIndex), field: String(item.field || "").trim() };
+        })
+      : [];
+    if (buttonVariableMapping.length !== dynamicUrlButtons.length || buttonVariableMapping.some((mapping) => !Number.isInteger(mapping.buttonIndex) || !mapping.field)) {
+      return jsonError(`Map every dynamic URL CTA button (${dynamicUrlButtons.length} required) to a contact field before queueing this campaign.`, 400);
+    }
+    if (dynamicUrlButtons.some((button) => !buttonVariableMapping.some((mapping) => mapping.buttonIndex === button.buttonIndex)) || new Set(buttonVariableMapping.map((mapping) => mapping.buttonIndex)).size !== buttonVariableMapping.length) {
+      return jsonError("The CTA button mappings do not match the selected Meta template. Re-select the template and map its dynamic URL buttons again.", 400);
+    }
     if (components.some((component) => component.type && !["HEADER", "BODY", "FOOTER", "BUTTONS"].includes(component.type))) {
       return jsonError("This template uses a component type that is not supported by the campaign sender.", 400);
     }
@@ -68,23 +101,25 @@ export async function POST(request: Request) {
       template_name: template.name,
       template_language: template.language,
       variable_mapping: mapping,
+      button_variable_mapping: buttonVariableMapping,
+      header_media_url: headerMediaUrl || null,
       audience: audienceTag ? { type: "tag", tag: audienceTag } : { type: "all_opted_in" },
       status: "draft",
     }).select("id").single();
     if (createError || !created) throw createError || new Error("Could not create campaign.");
 
-    const recipients: Array<{ campaign_id: string; contact_id: string; phone: string }> = [];
+    const recipients: Array<{ campaign_id: string; contact_id: string; contact_name: string; phone: string }> = [];
     let offset = 0;
     const pageSize = 1000;
     while (true) {
-      let contactsQuery = auth.db.from("contacts").select("id,phone")
+      let contactsQuery = auth.db.from("contacts").select("id,name,phone")
         .eq("opted_in", true).is("unsubscribed_at", null)
         .order("created_at", { ascending: true }).order("id", { ascending: true });
       if (audienceTag) contactsQuery = contactsQuery.contains("tags", [audienceTag]);
       const { data: contacts, error: contactsError } = await contactsQuery.range(offset, offset + pageSize - 1);
       if (contactsError) throw contactsError;
       if (!contacts?.length) break;
-      contacts.forEach((contact: { id: string; phone: string }) => recipients.push({ campaign_id: created.id, contact_id: contact.id, phone: contact.phone }));
+      contacts.forEach((contact: { id: string; name: string; phone: string }) => recipients.push({ campaign_id: created.id, contact_id: contact.id, contact_name: contact.name || "Unknown contact", phone: contact.phone }));
       if (contacts.length < pageSize) break;
       offset += pageSize;
     }

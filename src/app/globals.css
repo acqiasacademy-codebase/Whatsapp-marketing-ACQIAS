@@ -487,6 +487,23 @@ body:has(.bd-login-shell) { overflow: hidden; }
 .bd-contact-tag-list, .bd-row-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .bd-row-actions .bd-btn { min-height: 30px; padding: 0 9px; font-size: 11.5px; }
 .bd-row-actions .bd-btn svg { width: 13px; height: 13px; }
+.bd-contact-delete-action { color: var(--bd-danger) !important; }
+.bd-contact-delete-action:hover { background: var(--bd-danger-soft) !important; }
+.bd-btn-danger { background: var(--bd-danger) !important; color: #fff !important; border-color: var(--bd-danger) !important; }
+.bd-btn-danger:hover { filter: brightness(.94); }
+.bd-meta-template-preview { display: grid; gap: 10px; width: 100%; padding: 12px; border: 1px solid var(--bd-border); border-radius: 15px; background: var(--bd-surface); }
+.bd-meta-template-media { display: flex; align-items: center; gap: 11px; min-height: 88px; padding: 14px; border: 1px dashed var(--bd-border-strong); border-radius: 11px; background: var(--bd-surface-muted); color: var(--bd-muted); }
+.bd-meta-template-media > div { display: grid; gap: 3px; }
+.bd-meta-template-media strong { color: var(--bd-text); font-size: 12px; }
+.bd-meta-template-media span { color: var(--bd-muted); font-size: 11px; line-height: 1.45; }
+.bd-meta-template-header-text { color: var(--bd-text); font-size: 13px; font-weight: 700; white-space: pre-wrap; }
+.bd-meta-template-body { color: var(--bd-text-soft); font-size: 13px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
+.bd-meta-template-footer { color: var(--bd-muted); font-size: 11px; line-height: 1.5; white-space: pre-wrap; }
+.bd-meta-template-buttons { display: grid; gap: 6px; margin: 2px -12px -12px; padding: 10px 12px 12px; border-top: 1px solid var(--bd-border); }
+.bd-meta-template-button { display: flex; align-items: center; justify-content: center; gap: 7px; min-height: 34px; padding: 7px 9px; border: 1px solid var(--bd-border); border-radius: 9px; color: var(--bd-blue); font-size: 12px; font-weight: 650; text-align: center; }
+.bd-meta-template-button > span { display: grid; gap: 2px; min-width: 0; }
+.bd-meta-template-button small { color: var(--bd-muted); font-size: 10px; font-weight: 450; overflow-wrap: anywhere; }
+
 .bd-pagination { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 22px 18px; color: var(--bd-muted); font-size: 12.5px; }
 .bd-pagination > div { display: flex; flex-wrap: wrap; gap: 8px; }
 .bd-contact-optout-summary { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 12px; border: 1px solid var(--bd-border); border-radius: 15px; background: var(--bd-surface-muted); }

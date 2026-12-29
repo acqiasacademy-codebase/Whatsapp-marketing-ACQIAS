@@ -18,7 +18,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
     if (!campaign) return jsonError("Campaign not found.", 404);
 
     let recipientsQuery = auth.db.from("campaign_recipients")
-      .select("id,contact_id,phone,status,attempt_count,error_message,queued_at,sent_at,delivered_at,read_at,wamid", { count: "exact" })
+      .select("id,contact_id,contact_name,phone,status,attempt_count,error_message,queued_at,sent_at,delivered_at,read_at,wamid", { count: "exact" })
       .eq("campaign_id", id);
     if (["queued", "processing", "sent", "delivered", "read", "failed", "cancelled"].includes(status)) recipientsQuery = recipientsQuery.eq("status", status);
     const offset = (page - 1) * pageSize;
@@ -33,7 +33,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
     if (processingResult.error) throw processingResult.error;
     if (cancelledResult.error) throw cancelledResult.error;
 
-    const contactIds = [...new Set((recipients || []).map((recipient) => recipient.contact_id))];
+    const contactIds = [...new Set((recipients || []).map((recipient) => recipient.contact_id).filter((id): id is string => Boolean(id)))];
     const { data: contacts, error: contactsError } = contactIds.length
       ? await auth.db.from("contacts").select("id,name").in("id", contactIds)
       : { data: [], error: null };
@@ -42,7 +42,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
     const total = count || 0;
     return NextResponse.json({
       campaign,
-      recipients: (recipients || []).map((recipient) => ({ ...recipient, name: names.get(recipient.contact_id) || "Unknown contact" })),
+      recipients: (recipients || []).map((recipient) => ({ ...recipient, name: (recipient as typeof recipient & { contact_name?: string | null }).contact_name || names.get(recipient.contact_id || "") || "Unknown contact" })),
       total,
       queue: { queued: queuedResult.count || 0, processing: processingResult.count || 0, cancelled: cancelledResult.count || 0 },
       page,

@@ -170,3 +170,32 @@ export async function PATCH(request: Request) {
     return jsonError(errorMessage(error), 500);
   }
 }
+
+
+export async function DELETE(request: Request) {
+  try {
+    const auth = await getAuthedAdmin();
+    if (!auth) return jsonError("Unauthorized", 401);
+
+    const id = new URL(request.url).searchParams.get("id") || "";
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)) {
+      return jsonError("A valid contact ID is required.", 400);
+    }
+
+    const { data: deleted, error } = await auth.db.rpc("delete_contact_and_anonymize", { p_contact_id: id });
+    if (error) {
+      if (["42883", "PGRST202"].includes((error as { code?: string }).code || "")) {
+        return jsonError("Contact deletion is not enabled in the database yet. Apply supabase/migrations/005_contact_deletion_and_history.sql and try again.", 409);
+      }
+      throw error;
+    }
+    if (!deleted) return jsonError("This contact no longer exists. Refresh the contact list.", 404);
+
+    return NextResponse.json({
+      deleted: true,
+      message: "Contact deleted. Queued sends were cancelled, inbox history was removed and past campaign records were anonymized.",
+    });
+  } catch (error) {
+    return jsonError(errorMessage(error), 500);
+  }
+}

@@ -83,15 +83,32 @@ export async function sendTemplateMessage(input: {
   templateName: string;
   language: string;
   parameters?: string[];
+  headerMedia?: { type: "image" | "video" | "document"; link: string };
+  buttonParameters?: Array<{ index: number; text: string }>;
 }) {
   const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
   if (!phoneNumberId) throw new Error("WHATSAPP_PHONE_NUMBER_ID is not configured.");
-  const components = input.parameters?.length
-    ? [{
-        type: "body",
-        parameters: input.parameters.map((text) => ({ type: "text", text: text || "-" })),
-      }]
-    : undefined;
+  const components: Array<Record<string, unknown>> = [];
+  if (input.headerMedia) {
+    components.push({
+      type: "header",
+      parameters: [{ type: input.headerMedia.type, [input.headerMedia.type]: { link: input.headerMedia.link } }],
+    });
+  }
+  if (input.parameters?.length) {
+    components.push({
+      type: "body",
+      parameters: input.parameters.map((text) => ({ type: "text", text: text || "-" })),
+    });
+  }
+  for (const button of input.buttonParameters || []) {
+    components.push({
+      type: "button",
+      sub_type: "url",
+      index: String(button.index),
+      parameters: [{ type: "text", text: button.text }],
+    });
+  }
 
   return graphRequest<{ messages?: Array<{ id: string }> }>(`${phoneNumberId}/messages`, {
     method: "POST",
@@ -103,7 +120,7 @@ export async function sendTemplateMessage(input: {
       template: {
         name: input.templateName,
         language: { code: input.language },
-        ...(components ? { components } : {}),
+        ...(components.length ? { components } : {}),
       },
     }),
   });

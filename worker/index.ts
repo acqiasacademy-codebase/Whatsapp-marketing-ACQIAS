@@ -51,11 +51,22 @@ async function processRecipient(recipient: Record<string, unknown>) {
   // failed or retry it just because later local persistence needs recovery.
   let acceptedMessage: { wamid: string; sentAt: string } | null = null;
   try {
+    if (!recipient.contact_id) {
+      await db.from("campaign_recipients").update({ status: "cancelled", processing_started_at: null, retry_after: null, error_message: "Contact was deleted before this message could be sent." }).eq("id", recipientId);
+      await db.rpc("refresh_campaign_stats", { p_campaign_id: campaignId });
+      return;
+    }
+
     const [contactResult, campaignResult] = await Promise.all([
       db.from("contacts").select("id,name,phone,email,opted_in,unsubscribed_at,custom_fields").eq("id", recipient.contact_id).single(),
-      db.from("campaigns").select("id,name,template_name,template_language,variable_mapping,template_id,status").eq("id", campaignId).single(),
+      db.from("campaigns").select("id,name,template_name,template_language,variable_mapping,button_variable_mapping,template_id,status,header_media_url").eq("id", campaignId).single(),
     ]);
-    if (contactResult.error || !contactResult.data) throw contactResult.error || new Error("Contact record not found.");
+    if (contactResult.error?.code === "PGRST116" || (!contactResult.error && !contactResult.data)) {
+      await db.from("campaign_recipients").update({ status: "cancelled", processing_started_at: null, retry_after: null, error_message: "Contact was deleted before this message could be sent." }).eq("id", recipientId);
+      await db.rpc("refresh_campaign_stats", { p_campaign_id: campaignId });
+      return;
+    }
+    if (contactResult.error) throw contactResult.error;
     if (campaignResult.error || !campaignResult.data) throw campaignResult.error || new Error("Campaign record not found.");
     const contact = contactResult.data as Record<string, unknown>;
     const campaign = campaignResult.data as Record<string, unknown>;
@@ -78,12 +89,38 @@ async function processRecipient(recipient: Record<string, unknown>) {
     const mapping = (campaign.variable_mapping || []) as string[];
     const parameters = mapping.map((key) => readContactValue(contact, key));
     if (parameters.some((value) => !value.trim())) throw new Error("A mapped contact field is empty. Check the contact data or campaign variable mapping.");
+    const buttonMapping = (campaign.button_variable_mapping || []) as Array<{ buttonIndex: number; field: string }>;
+    const buttonParameters = buttonMapping.map((item) => {
+      const value = readContactValue(contact, item.field);
+      if (!value.trim()) throw new Error(`The mapped CTA URL value for button ${item.buttonIndex + 1} is empty. Check the contact data or campaign mapping.`);
+      return { index: item.buttonIndex, text: encodeURIComponent(value) };
+    });
+
+    // Re-check the queue row immediately before calling Meta. A contact deletion
+    // cancels queued/processing recipient rows and clears contact_id in one DB transaction.
+    const { data: sendGuard, error: sendGuardError } = await db.from("campaign_recipients")
+      .select("contact_id,status")
+      .eq("id", recipientId)
+      .single();
+    if (sendGuardError) throw sendGuardError;
+    if (!sendGuard?.contact_id || sendGuard.status !== "processing") {
+      await db.from("campaign_recipients").update({ status: "cancelled", processing_started_at: null, retry_after: null, error_message: "Contact was deleted before this message could be sent." }).eq("id", recipientId);
+      await db.rpc("refresh_campaign_stats", { p_campaign_id: campaignId });
+      return;
+    }
 
     const result = await sendTemplateMessage({
       to: String(contact.phone),
       templateName: String(campaign.template_name),
       language: String(campaign.template_language),
       parameters,
+      buttonParameters,
+      ...(campaign.header_media_url ? {
+        headerMedia: {
+          type: String(((template.components as unknown as Array<Record<string, unknown>>).find((component) => component.type === "HEADER")?.format || "IMAGE")).toLowerCase() as "image" | "video" | "document",
+          link: String(campaign.header_media_url),
+        },
+      } : {}),
     });
     const wamid = result.messages?.[0]?.id;
     if (!wamid) throw new Error("Meta accepted the request without returning a message ID.");
@@ -109,7 +146,7 @@ async function processRecipient(recipient: Record<string, unknown>) {
       message_type: "template",
       body: preview,
       status: "sent",
-      metadata: { template_name: campaign.template_name, language: campaign.template_language, parameters },
+      metadata: { template_name: campaign.template_name, language: campaign.template_language, parameters, button_parameters: buttonParameters, header_media_url: campaign.header_media_url || null },
       sent_at: now,
     });
     if (messageError) {

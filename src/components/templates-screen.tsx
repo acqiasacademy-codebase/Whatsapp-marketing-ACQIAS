@@ -15,6 +15,7 @@ import {
   formatDate,
 } from "@/components/ui";
 import { Skeleton } from "@/components/ui/skeleton";
+import { MetaTemplatePreview } from "@/components/meta-template-preview";
 
 type Template = {
   id: string;
@@ -23,7 +24,7 @@ type Template = {
   language: string;
   category: string;
   status: string;
-  components: Array<{ type?: string; text?: string; format?: string }>;
+  components: Array<{ type?: string; text?: string; format?: string; buttons?: Array<{ type?: string; text?: string; url?: string; phone_number?: string }> }>;
   synced_at: string;
 };
 
@@ -33,11 +34,6 @@ type ApiPayload = {
   templates?: Template[];
   message?: string;
 };
-
-function getBody(template: Template): string {
-  return template.components?.find((component) => component.type === "BODY")?.text
-    || "No text body available.";
-}
 
 async function readPayload(response: Response): Promise<ApiPayload> {
   return response.json().catch(() => ({} as ApiPayload));
@@ -143,7 +139,7 @@ export function TemplatesScreen() {
                 </div>
                 <StatusBadge status={template.status} />
               </div>
-              <div className="bd-template-bubble">{getBody(template)}</div>
+              <MetaTemplatePreview components={template.components || []} />
               <div className="bd-template-foot">
                 <span>Synced {formatDate(template.synced_at)}</span>
                 <span>{template.components?.length || 0} components</span>

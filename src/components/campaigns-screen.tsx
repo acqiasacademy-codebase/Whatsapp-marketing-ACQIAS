@@ -9,12 +9,23 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectItem } from "@/components/ui/select";
 import { DataTable, EmptyState, Modal, PageHeading, PageError, SegmentedTabs, StatCard, StatGrid, StatusBadge, TableSkeleton, Toast, formatDate, formatNumber } from "@/components/ui";
 import { useDebouncedValue } from "@/lib/use-debounced-value";
+import { MetaTemplatePreview } from "@/components/meta-template-preview";
 
-type TemplateComponent = { type?: string; format?: string; text?: string };
+type TemplateComponent = { type?: string; format?: string; text?: string; buttons?: Array<{ type?: string; text?: string; url?: string; phone_number?: string }> };
+type DynamicUrlButton = { buttonIndex: number; text: string; placeholder: string };
+
+function dynamicUrlButtons(components: TemplateComponent[] = []): DynamicUrlButton[] {
+  const buttons = components.find((component) => component.type === "BUTTONS")?.buttons || [];
+  return buttons.flatMap((button, buttonIndex) => {
+    if (String(button.type || "").toUpperCase() !== "URL" || !button.url) return [];
+    const match = button.url.match(/\{\{\s*\d+\s*\}\}/);
+    return match ? [{ buttonIndex, text: button.text || `CTA button ${buttonIndex + 1}`, placeholder: match[0] }] : [];
+  });
+}
 type Template = { id: string; name: string; language: string; category: string; status: string; components: TemplateComponent[] };
 type Campaign = { id: string; name: string; status: string; total_recipients: number; sent_count: number; delivered_count: number; read_count: number; failed_count: number; created_at: string; started_at?: string | null; completed_at?: string | null; template_name: string; template_language?: string; audience?: { type?: string; tag?: string } };
 type ContactSample = { id: string; name: string; phone: string; email?: string | null; custom_fields?: Record<string, unknown> };
-type Recipient = { id: string; contact_id: string; phone: string; name: string; status: string; attempt_count: number; error_message: string | null; queued_at: string; sent_at: string | null; delivered_at: string | null; read_at: string | null; wamid: string | null };
+type Recipient = { id: string; contact_id: string | null; phone: string; name: string; status: string; attempt_count: number; error_message: string | null; queued_at: string; sent_at: string | null; delivered_at: string | null; read_at: string | null; wamid: string | null };
 const RECIPIENT_PAGE_SIZE = 50;
 
 function bodyVariableCount(components: TemplateComponent[] = []) {
@@ -49,6 +60,8 @@ export function CampaignsScreen() {
   const [name, setName] = useState("");
   const [templateId, setTemplateId] = useState("");
   const [mapping, setMapping] = useState<string[]>([]);
+  const [buttonMapping, setButtonMapping] = useState<Array<{ buttonIndex: number; field: string }>>([]);
+  const [headerMediaUrl, setHeaderMediaUrl] = useState("");
   const [audienceTag, setAudienceTag] = useState("");
   const [audienceCount, setAudienceCount] = useState(0);
   const [audienceSample, setAudienceSample] = useState<ContactSample | null>(null);
@@ -95,6 +108,7 @@ export function CampaignsScreen() {
 
   const selectedTemplate = useMemo(() => templates.find((template) => template.id === templateId), [templates, templateId]);
   const variableCount = useMemo(() => bodyVariableCount(selectedTemplate?.components || []), [selectedTemplate]);
+  const dynamicButtons = useMemo(() => dynamicUrlButtons(selectedTemplate?.components || []), [selectedTemplate]);
   const preview = useMemo(() => templatePreview(selectedTemplate, mapping, audienceSample), [selectedTemplate, mapping, audienceSample]);
 
   useEffect(() => {
@@ -119,31 +133,36 @@ export function CampaignsScreen() {
 
   function handleTemplateChange(nextTemplateId: string) {
     setTemplateId(nextTemplateId);
+    setHeaderMediaUrl("");
     const nextTemplate = templates.find((template) => template.id === nextTemplateId);
     const count = bodyVariableCount(nextTemplate?.components || []);
     setMapping(Array.from({ length: count }, (_, index) => index === 0 ? "name" : `custom_fields.field${index + 1}`));
+    setButtonMapping(dynamicUrlButtons(nextTemplate?.components || []).map((button) => ({ buttonIndex: button.buttonIndex, field: `custom_fields.cta_url_${button.buttonIndex + 1}` })));
   }
 
   async function createCampaign() {
-    if (!name.trim() || name.trim().length > 80 || !templateId || mapping.length !== variableCount || mapping.some((value) => !value.trim())) {
+    if (!name.trim() || name.trim().length > 80 || !templateId || mapping.length !== variableCount || mapping.some((value) => !value.trim()) || buttonMapping.length !== dynamicButtons.length || buttonMapping.some((item) => !item.field.trim())) {
       setFormError("Complete the campaign name, approved template and every template variable before continuing."); return;
     }
     if (audienceLoading) { setFormError("Wait for the audience preview to finish loading."); return; }
+    const mediaHeader = selectedTemplate?.components?.find((component) => component.type === "HEADER" && ["IMAGE", "VIDEO", "DOCUMENT"].includes(component.format || ""));
+    if (mediaHeader && !headerMediaUrl.trim()) { setFormError(`Add a public HTTPS ${String(mediaHeader.format).toLowerCase()} URL for the template header.`); return; }
+    if (mediaHeader && !/^https:\/\//i.test(headerMediaUrl.trim())) { setFormError("Header media must use a publicly accessible HTTPS URL."); return; }
     if (audienceCount === 0) { setFormError("There are no opted-in contacts in this audience."); return; }
     if (audienceCount >= 100 && !largeAudienceConfirmed) { setFormError("Confirm the large-audience sending warning before queueing this campaign."); return; }
     setSubmitting(true); setFormError("");
     try {
-      const response = await fetch("/api/campaigns", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, templateId, variableMapping: mapping, audienceTag: audienceTag || null, expectedAudienceCount: audienceCount, largeAudienceConfirmed }) });
+      const response = await fetch("/api/campaigns", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, templateId, variableMapping: mapping, buttonVariableMapping: buttonMapping, headerMediaUrl: headerMediaUrl.trim() || null, audienceTag: audienceTag || null, expectedAudienceCount: audienceCount, largeAudienceConfirmed }) });
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error || "Could not create campaign.");
       setToast(`${formatNumber(payload.queued)} recipients added to the campaign queue`); setModalOpen(false);
-      setName(""); setTemplateId(""); setMapping([]); setAudienceTag(""); setLargeAudienceConfirmed(false); await load();
+      setName(""); setTemplateId(""); setMapping([]); setButtonMapping([]); setHeaderMediaUrl(""); setAudienceTag(""); setLargeAudienceConfirmed(false); await load();
     } catch (err) { setFormError(err instanceof Error ? err.message : "Campaign could not be created."); }
     finally { setSubmitting(false); }
   }
 
   function openCreate() {
-    setFormError(""); setName(""); setTemplateId(""); setMapping([]); setAudienceTag(""); setLargeAudienceConfirmed(false); setModalOpen(true);
+    setFormError(""); setName(""); setTemplateId(""); setMapping([]); setButtonMapping([]); setHeaderMediaUrl(""); setAudienceTag(""); setLargeAudienceConfirmed(false); setModalOpen(true);
   }
 
   async function loadDetails(id: string, page = 1, status = "all") {
@@ -225,13 +244,15 @@ export function CampaignsScreen() {
       </section>
       <div className="bd-notice" style={{ marginTop: 14 }}><strong>Sending:</strong> Campaigns stay queued until the background sender is available. Before each send, the worker checks that the contact still has active marketing consent.</div>
 
-      {modalOpen && <Modal title="Create campaign" description="Choose an approved template and a consent-based audience. The exact recipient count is checked before queueing." onClose={() => !submitting && setModalOpen(false)} footer={<><Button variant="secondary" onClick={() => setModalOpen(false)} disabled={submitting}>Cancel</Button><Button onClick={() => void createCampaign()} disabled={submitting || audienceLoading || !name.trim() || !templateId || audienceCount === 0 || mapping.some((value) => !value.trim()) || (audienceCount >= 100 && !largeAudienceConfirmed)}>{submitting ? "Queuing…" : <><Send size={14} /> Queue campaign</>}</Button></>}>
+      {modalOpen && <Modal title="Create campaign" description="Choose an approved template and a consent-based audience. The exact recipient count is checked before queueing." onClose={() => !submitting && setModalOpen(false)} footer={<><Button variant="secondary" onClick={() => setModalOpen(false)} disabled={submitting}>Cancel</Button><Button onClick={() => void createCampaign()} disabled={submitting || audienceLoading || !name.trim() || !templateId || audienceCount === 0 || mapping.some((value) => !value.trim()) || (selectedTemplate?.components?.some((component) => component.type === "HEADER" && ["IMAGE", "VIDEO", "DOCUMENT"].includes(component.format || "")) && !headerMediaUrl.trim()) || buttonMapping.length !== dynamicButtons.length || buttonMapping.some((item) => !item.field.trim()) || (audienceCount >= 100 && !largeAudienceConfirmed)}>{submitting ? "Queuing…" : <><Send size={14} /> Queue campaign</>}</Button></>}>
         <label className="bd-field"><span className="bd-field-label">Campaign name</span><Input className="bd-w-full" value={name} maxLength={80} onChange={setName} placeholder="December UPSC update" /><span className="bd-field-hint">{name.length}/80 characters</span></label>
         <label className="bd-field"><span className="bd-field-label">Approved message template</span><Select aria-label="Approved message template" selectedKey={templateId || null} onSelectionChange={(key) => handleTemplateChange(key == null ? "" : String(key))} placeholder="Choose an approved template" className="bd-w-full" triggerClassName="bd-w-full">{templates.filter((template) => template.status === "APPROVED").map((template) => <SelectItem id={template.id} textValue={`${template.name} ${template.language} ${template.category}`} key={template.id}>{template.name} · {template.language} · {template.category}</SelectItem>)}</Select><span className="bd-field-hint">Meta-approved templates are required to start business-initiated conversations.</span></label>
         <label className="bd-field"><span className="bd-field-label">Audience segment</span><Select aria-label="Campaign audience segment" selectedKey={audienceTag || "all"} onSelectionChange={(key) => setAudienceTag(key === "all" || key === null ? "" : String(key))} className="bd-w-full" triggerClassName="bd-w-full"><SelectItem id="all">All opted-in contacts</SelectItem>{tags.map((tag) => <SelectItem id={tag} key={tag}>{tag}</SelectItem>)}</Select><span className="bd-field-hint">Only active marketing opt-ins are included. Opted-out contacts are always excluded.</span></label>
+        {selectedTemplate?.components?.some((component) => component.type === "HEADER" && ["IMAGE", "VIDEO", "DOCUMENT"].includes(component.format || "")) && <label className="bd-field"><span className="bd-field-label">Header media URL ({String(selectedTemplate.components.find((component) => component.type === "HEADER")?.format).toLowerCase()})</span><Input className="bd-w-full" type="url" value={headerMediaUrl} onChange={setHeaderMediaUrl} placeholder="https://your-domain.com/path/to/media.jpg" /><span className="bd-field-hint">Meta syncs the IMAGE/VIDEO/DOCUMENT header format, but each outgoing message still needs the actual media asset. Use a public HTTPS URL that Meta can fetch without login or cookies; the file must match the header type. Prefer durable storage such as your media CDN over expiring signed URLs.</span></label>}
         {selectedTemplate && variableCount > 0 && <div className="bd-field"><span className="bd-field-label">Template variable mapping</span><span className="bd-field-hint">Map each numbered body variable to a field from your contact record.</span>{mapping.map((value, index) => <label className="bd-field" key={index}><span className="bd-field-hint">Placeholder {`{{${index + 1}}}`}</span><Input className="bd-w-full" value={value} onChange={(nextValue) => setMapping((current) => current.map((item, itemIndex) => itemIndex === index ? nextValue : item))} placeholder={index === 0 ? "name" : "custom_fields.city"} /></label>)}</div>}
+        {selectedTemplate && dynamicButtons.length > 0 && <div className="bd-field"><span className="bd-field-label">CTA button variable mapping</span><span className="bd-field-hint">Meta buttons with a dynamic URL suffix need one contact field per button. Store only the suffix value in the contact field, not the full URL; Meta keeps the approved URL prefix and button text.</span>{dynamicButtons.map((button) => { const current = buttonMapping.find((item) => item.buttonIndex === button.buttonIndex); return <label className="bd-field" key={button.buttonIndex}><span className="bd-field-hint">{button.text} · {button.placeholder}</span><Input className="bd-w-full" value={current?.field || ""} onChange={(nextValue) => setButtonMapping((items) => items.map((item) => item.buttonIndex === button.buttonIndex ? { ...item, field: nextValue } : item))} placeholder="custom_fields.cta_url_1" /></label>; })}</div>}
         <div className="bd-audience-preview"><div className="bd-audience-preview-head"><div><div className="bd-card-title">Audience preview</div><div className="bd-card-desc">{audienceDescription}</div></div><strong>{audienceLoading ? "…" : formatNumber(audienceCount)}</strong></div>{audienceSample && <div className="bd-field-hint">Example recipient: <strong>{audienceSample.name || "Unknown contact"}</strong> · {audienceSample.phone}</div>}{audienceCount >= 100 && <div className="bd-warning-inline">This campaign will queue {formatNumber(audienceCount)} messages. Check the segment, consent and template before proceeding.</div>}{audienceCount >= 100 && <Checkbox isSelected={largeAudienceConfirmed} onChange={setLargeAudienceConfirmed} size="sm">I have reviewed this audience and confirm that these contacts may receive this message.</Checkbox>}{audienceCount === 0 && !audienceLoading && <div className="bd-field-hint">No eligible contacts are currently in this segment.</div>}</div>
-        {selectedTemplate && <div className="bd-template-preview-inline"><div className="bd-template-preview-label"><FileText size={14} /> Message preview · example values</div><div className="bd-template-preview-bubble">{preview}</div><span className="bd-field-hint">Preview uses the first eligible contact in the selected segment. Actual values are generated per recipient by the worker.</span></div>}
+        {selectedTemplate && <div className="bd-template-preview-inline"><div className="bd-template-preview-label"><FileText size={14} /> Meta template preview · example values</div><MetaTemplatePreview components={selectedTemplate.components || []} bodyText={preview} headerMediaUrl={headerMediaUrl} /><span className="bd-field-hint">Header, body, footer and CTA buttons are displayed from the synced Meta template. The CTA buttons are already part of that approved template; you do not need to recreate them here. Body values are generated per recipient.</span></div>}
         {!templates.some((template) => template.status === "APPROVED") && <div className="bd-notice">No approved templates found. <Link href="/templates" style={{ color: "var(--bd-blue)", fontWeight: 650 }}>Sync templates</Link> from Meta first.</div>}
         {formError && <div className="bd-form-error" role="alert">{formError}</div>}
       </Modal>}

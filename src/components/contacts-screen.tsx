@@ -2,7 +2,7 @@
 
 import { ChangeEvent, useCallback, useEffect, useState } from "react";
 import Papa from "papaparse";
-import { CheckCircle2, ChevronLeft, ChevronRight, Download, FileUp, Pencil, Search, UserMinus, Users, UserPlus } from "lucide-react";
+import { CheckCircle2, ChevronLeft, ChevronRight, Download, FileUp, Pencil, Search, Trash2, UserMinus, Users, UserPlus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DataTable, EmptyState, Modal, PageHeading, PageError, PersonCell, SegmentedTabs, StatCard, StatGrid, StatusBadge, TableSkeleton, Toast, formatDate, formatNumber } from "@/components/ui";
 import { useDebouncedValue } from "@/lib/use-debounced-value";
@@ -34,9 +34,11 @@ export function ContactsScreen() {
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [editContact, setEditContact] = useState<Contact | null>(null);
   const [optOutContact, setOptOutContact] = useState<Contact | null>(null);
+  const [deleteContact, setDeleteContact] = useState<Contact | null>(null);
   const [adding, setAdding] = useState(false);
   const [savingEdit, setSavingEdit] = useState(false);
   const [optingOut, setOptingOut] = useState(false);
+  const [deletingContact, setDeletingContact] = useState(false);
   const [manualName, setManualName] = useState("");
   const [manualPhone, setManualPhone] = useState("");
   const [manualEmail, setManualEmail] = useState("");
@@ -142,6 +144,28 @@ export function ContactsScreen() {
     finally { setSavingEdit(false); }
   }
 
+  async function confirmDeleteContact() {
+    if (!deleteContact) return;
+    const target = deleteContact;
+    setDeletingContact(true);
+    try {
+      const response = await fetch(`/api/contacts?id=${encodeURIComponent(target.id)}`, { method: "DELETE" });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error || "Could not delete contact.");
+      setDeleteContact(null);
+      setToast(`${target.name} was permanently deleted.`);
+      if (contacts.length === 1 && page > 1) setPage((current) => Math.max(1, current - 1));
+      else await load();
+      const tagResponse = await fetch("/api/contacts/tags", { cache: "no-store" });
+      const tagPayload = await tagResponse.json();
+      if (tagResponse.ok) setTags(tagPayload.tags || []);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not delete contact.");
+    } finally {
+      setDeletingContact(false);
+    }
+  }
+
   async function confirmOptOut() {
     if (!optOutContact) return;
     setOptingOut(true);
@@ -232,7 +256,7 @@ export function ContactsScreen() {
             { id: "tags", header: "Tags", cell: (contact) => contact.tags?.length ? <div className="bd-contact-tag-list">{contact.tags.slice(0, 2).map((tag) => <Badge key={tag} variant="muted" className="bd-contact-tag">{tag}</Badge>)}{contact.tags.length > 2 && <span className="bd-secondary-cell">+{contact.tags.length - 2}</span>}</div> : <span className="bd-secondary-cell">No tags</span> },
             { id: "consent", header: "Marketing consent", cell: (contact) => <StatusBadge status={contact.unsubscribed_at ? "opted out" : contact.opted_in ? "opted in" : "not opted in"} /> },
             { id: "added", header: "Added", cell: (contact) => formatDate(contact.created_at) },
-            { id: "actions", header: "Actions", cell: (contact) => <div className="bd-row-actions"><Button size="sm" variant="secondary" onClick={() => openEdit(contact)} aria-label={`Edit ${contact.name}`}><Pencil size={13} /> Edit</Button>{contact.opted_in && !contact.unsubscribed_at && <Button size="sm" variant="ghost" onClick={() => setOptOutContact(contact)} aria-label={`Opt out ${contact.name}`}><UserMinus size={13} /> Opt out</Button>}</div> },
+            { id: "actions", header: "Actions", cell: (contact) => <div className="bd-row-actions"><Button size="sm" variant="secondary" onClick={() => openEdit(contact)} aria-label={`Edit ${contact.name}`}><Pencil size={13} /> Edit</Button>{contact.opted_in && !contact.unsubscribed_at && <Button size="sm" variant="ghost" onClick={() => setOptOutContact(contact)} aria-label={`Opt out ${contact.name}`}><UserMinus size={13} /> Opt out</Button>}<Button size="sm" variant="ghost" className="bd-contact-delete-action" onClick={() => setDeleteContact(contact)} aria-label={`Delete ${contact.name}`}><Trash2 size={13} /> Delete</Button></div> },
           ]} />
           <div className="bd-pagination"><span>Page {page} of {totalPages}</span><div><Button size="sm" variant="secondary" disabled={page <= 1 || loading} onClick={() => setPage((current) => Math.max(1, current - 1))}><ChevronLeft size={14} /> Previous</Button><Button size="sm" variant="secondary" disabled={page >= totalPages || loading} onClick={() => setPage((current) => Math.min(totalPages, current + 1))}>Next <ChevronRight size={14} /></Button></div></div>
         </> : <EmptyState title="No contacts found" description={query || filter !== "all" || tagFilter ? "Try another search or filter." : "Add a contact manually or import a CSV. Only contacts with recorded marketing consent can be added to a campaign."} action={!query && filter === "all" && !tagFilter ? <div className="bd-contact-empty-actions"><Button size="sm" onClick={openAddContact}><UserPlus size={13} /> Add contact</Button><Button size="sm" variant="secondary" onClick={openImport}><FileUp size={13} /> Import CSV</Button></div> : <Button size="sm" variant="secondary" onClick={() => { setQuery(""); setFilter("all"); setTagFilter(""); setPage(1); }}>Clear filters</Button>} icon={<Users />} />}
@@ -253,6 +277,10 @@ export function ContactsScreen() {
         <label className="bd-field"><span className="bd-field-label">Tags</span><input className="bd-input" value={editTags} maxLength={500} onChange={(event) => setEditTags(event.currentTarget.value)} placeholder="UPSC, Foundation, 2027" /><span className="bd-field-hint">Separate tags with commas.</span></label>
         <div className="bd-notice">Marketing consent: <strong>{editContact.unsubscribed_at ? "Opted out" : editContact.opted_in ? "Opted in" : "Not recorded"}</strong>. Consent status is managed separately to preserve the opt-out record.</div>
         {editError && <div className="bd-form-error" role="alert">{editError}</div>}
+      </Modal>}
+      {deleteContact && <Modal title="Delete this contact permanently?" description="This cannot be undone. The contact will be removed from your contact list and inbox." onClose={() => !deletingContact && setDeleteContact(null)} footer={<><Button variant="secondary" onClick={() => setDeleteContact(null)} disabled={deletingContact}>Cancel</Button><Button className="bd-btn-danger" onClick={() => void confirmDeleteContact()} disabled={deletingContact}>{deletingContact ? "Deleting…" : <><Trash2 size={14} /> Delete contact</>}</Button></>}>
+        <div className="bd-contact-optout-summary"><PersonCell name={deleteContact.name} subtitle={deleteContact.phone} /><StatusBadge status={deleteContact.unsubscribed_at ? "opted out" : deleteContact.opted_in ? "opted in" : "not opted in"} /></div>
+        <div className="bd-notice">Queued messages for this contact will be cancelled. The linked inbox conversation and message history will be removed. Historical campaign delivery records and campaign totals will be retained, but this contact will appear as <strong>Deleted contact</strong> with its phone number anonymized. A message already submitted to Meta cannot be recalled.</div>
       </Modal>}
       {optOutContact && <Modal title="Opt out this contact?" description="This action immediately removes the contact from future campaign audiences. It does not delete their history." onClose={() => !optingOut && setOptOutContact(null)} footer={<><Button variant="secondary" onClick={() => setOptOutContact(null)} disabled={optingOut}>Keep opted in</Button><Button onClick={() => void confirmOptOut()} disabled={optingOut}>{optingOut ? "Updating…" : "Confirm opt out"}</Button></>}>
         <div className="bd-contact-optout-summary"><PersonCell name={optOutContact.name} subtitle={optOutContact.phone} /><StatusBadge status="opted in" /></div>

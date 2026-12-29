@@ -90,7 +90,7 @@ Open `.env.local` and fill in the values described below. Never commit this file
 3. Copy the Project URL into `NEXT_PUBLIC_SUPABASE_URL`.
 4. Copy the publishable key into `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`.
 5. Copy the server-side service-role/secret key into `SUPABASE_SERVICE_ROLE_KEY`. This key must never be exposed to the browser.
-6. Open **SQL Editor** and run `supabase/migrations/001_initial_schema.sql`, followed by `supabase/migrations/002_worker_recovery.sql` and `supabase/migrations/003_service_role_table_privileges.sql`. If migration 001 is already installed, run migrations 002 and 003.
+6. Open **SQL Editor** and run `supabase/migrations/001_initial_schema.sql`, followed by the unapplied migrations in order: `002_worker_recovery.sql`, `003_service_role_table_privileges.sql`, `004_campaign_media_headers.sql`, `005_contact_deletion_and_history.sql` and `006_campaign_button_variables.sql`. Do not rerun migration 001 on an existing database.
 7. Open **Authentication → Users** and create one administrator user with email and password. Public sign-up is not implemented in this app.
 8. In Supabase Auth URL Configuration, add your local URL (for example `http://localhost:3000`) and your production URL to the allowed redirect/site URL configuration.
 
@@ -135,14 +135,15 @@ Use the Graph API version configured in `.env.local` instead of `v27.0` if Meta 
 
 Create and submit message templates for review in Meta Business Manager. In Broadcast Desk, open **Templates → Sync from Meta**. The sync reads every page from the configured WABA and stores the returned templates in Supabase. Pending and rejected templates remain visible for status tracking; only templates with status `APPROVED` can start campaigns.
 
-The first version intentionally supports templates with:
+Campaign sending supports Meta-approved templates with:
 
-- A text body
-- Positional/numeric body placeholders such as `{{1}}`, `{{2}}`
-- No dynamic header variables
-- No media header (image/video/document) parameters
+- A text body and positional/numeric body placeholders such as `{{1}}`, `{{2}}`
+- Synced header, body, footer and CTA button structure from Meta
+- Image, video and document media headers (supply the actual public HTTPS asset URL when creating the campaign)
+- Static CTA buttons included by the approved Meta template
+- Dynamic URL CTA buttons with one numbered placeholder, mapped to a per-contact field
 
-It does not create or edit templates. Manage template creation and approval in Meta.
+Dynamic text header variables and named or multi-part dynamic URL placeholders are not supported yet. The app does not create or edit templates. Manage template creation and approval in Meta.
 
 ## 5. Run locally
 
@@ -307,3 +308,25 @@ The verify token must match exactly. For POST signature validation, `META_APP_SE
 ---
 
 This package is an implementation starter for a real Meta Cloud API integration. Meta account provisioning, number verification, business approval, template approval, consent collection and production secrets are business-side setup steps and are not completed by source code alone.
+
+
+### Campaign media headers
+
+Campaigns support approved WhatsApp templates with `IMAGE`, `VIDEO`, and
+`DOCUMENT` headers. When creating a campaign, provide a public HTTPS media URL
+matching the selected template header type. Meta must be able to fetch the URL
+without cookies, authentication, or an expiring browser session. For production,
+host campaign assets on durable object storage/CDN (for example, Cloudflare R2
+with a public media hostname). Do not use temporary local-development URLs.
+
+Apply the new migration `supabase/migrations/004_campaign_media_headers.sql`
+before deploying this version. Existing text-header campaigns are unaffected.
+
+
+### Contact deletion migration
+
+Before using the individual Delete contact action, apply `supabase/migrations/005_contact_deletion_and_history.sql` in the Supabase SQL Editor. Deleting a contact removes its contact and inbox conversation/message history, while preserving campaign delivery totals and anonymizing that recipient in historical campaign reports.
+
+Template previews in the dashboard are rendered from the components synced directly from Meta (header, body, footer and CTA buttons). Static CTA buttons remain part of the approved Meta template; image/video/document headers still require a publicly accessible media URL for each campaign send.
+
+Campaigns also support per-contact values for Meta dynamic URL CTA buttons that use one numbered URL placeholder (for example `{{1}}`). Map each dynamic URL button to a contact field (for example `custom_fields.course_link`). Store only the URL suffix in that field, because Meta appends it to the approved URL prefix. Static CTA buttons remain entirely defined by Meta and need no send-time mapping. Named or multi-part dynamic CTA URL placeholders are not supported yet. This requires `supabase/migrations/006_campaign_button_variables.sql`.
