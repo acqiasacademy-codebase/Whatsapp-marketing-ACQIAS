@@ -17,11 +17,13 @@ type MetaTemplateComponent = {
 export function MetaTemplatePreview({
   components,
   bodyText,
-  headerMediaUrl,
+  headerMediaPreviewUrl,
+  headerMediaFileName,
 }: {
   components: MetaTemplateComponent[];
   bodyText?: string;
-  headerMediaUrl?: string;
+  headerMediaPreviewUrl?: string;
+  headerMediaFileName?: string;
 }) {
   const header = components.find((component) => component.type === "HEADER");
   const footer = components.find((component) => component.type === "FOOTER");
@@ -32,9 +34,13 @@ export function MetaTemplatePreview({
   return (
     <div className="bd-meta-template-preview" aria-label="Synced Meta message template preview">
       {header && (format === "IMAGE" || format === "VIDEO" || format === "DOCUMENT") && (
-        <div className="bd-meta-template-media">
-          {format === "IMAGE" ? <ImageIcon size={22} /> : format === "VIDEO" ? <Video size={22} /> : <FileText size={22} />}
-          <div><strong>{format.charAt(0) + format.slice(1).toLowerCase()} header</strong><span>{headerMediaUrl ? "Campaign media URL supplied" : "Actual media is supplied when the campaign is sent"}</span></div>
+        <div className="bd-meta-template-media bd-meta-template-media-preview">
+          {headerMediaPreviewUrl && format === "IMAGE" ? <img src={headerMediaPreviewUrl} alt="Campaign image header preview" />
+            : headerMediaPreviewUrl && format === "VIDEO" ? <video src={headerMediaPreviewUrl} controls playsInline preload="metadata" />
+              : headerMediaPreviewUrl && format === "DOCUMENT" ? <iframe src={headerMediaPreviewUrl} title="PDF header preview" />
+                : format === "DOCUMENT" ? <FileText size={26} />
+                : format === "VIDEO" ? <Video size={26} /> : <ImageIcon size={26} />}
+          <div><strong>{format.charAt(0) + format.slice(1).toLowerCase()} header</strong><span>{headerMediaFileName || (headerMediaPreviewUrl ? "Selected media preview" : "Choose the media file for this campaign")}</span></div>
         </div>
       )}
       {header?.text && <div className="bd-meta-template-header-text">{header.text}</div>}

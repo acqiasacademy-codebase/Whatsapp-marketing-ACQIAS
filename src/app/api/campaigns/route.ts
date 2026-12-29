@@ -12,7 +12,7 @@ export async function GET() {
     if (!auth) return jsonError("Unauthorized", 401);
     const { data, error } = await auth.db
       .from("campaigns")
-      .select("id,name,status,total_recipients,sent_count,delivered_count,read_count,failed_count,created_at,started_at,completed_at,template_name,template_language,audience,template_id")
+      .select("id,name,status,total_recipients,sent_count,delivered_count,read_count,failed_count,created_at,started_at,completed_at,template_name,template_language,audience,template_id,header_media_path,header_media_file_name")
       .order("created_at", { ascending: false }).order("id", { ascending: false }).limit(250);
     if (error) throw error;
     return NextResponse.json({ campaigns: data || [] });
@@ -54,18 +54,51 @@ export async function POST(request: Request) {
     const bodyVariableCount = getBodyVariableCount(components);
     if (mapping.length !== bodyVariableCount || mapping.some((value) => !value)) return jsonError(`Map all ${bodyVariableCount} body variable(s) before starting this campaign.`, 400);
     const mediaHeaderFormat = header?.format && ["IMAGE", "VIDEO", "DOCUMENT"].includes(header.format)
-      ? header.format.toLowerCase() as "image" | "video" | "document"
+      ? header.format.toUpperCase() as "IMAGE" | "VIDEO" | "DOCUMENT"
       : null;
+    const headerMediaPath = typeof body.headerMediaPath === "string" ? body.headerMediaPath.trim() : "";
+    const headerMediaFileName = typeof body.headerMediaFileName === "string"
+      ? body.headerMediaFileName.replace(/[\u0000-\u001F\u007F]/g, "").trim().slice(0, 180)
+      : "";
+    const headerMediaMimeType = typeof body.headerMediaMimeType === "string" ? body.headerMediaMimeType.trim().toLowerCase() : "";
+    // Keep support for campaigns already created with the earlier URL-based flow.
     const headerMediaUrl = typeof body.headerMediaUrl === "string" ? body.headerMediaUrl.trim() : "";
     if (mediaHeaderFormat) {
-      if (!headerMediaUrl) return jsonError(`Add a public HTTPS ${mediaHeaderFormat} URL for this template's header media.`, 400);
-      try {
-        const mediaUrl = new URL(headerMediaUrl);
-        if (mediaUrl.protocol !== "https:") return jsonError("Header media must use a publicly accessible HTTPS URL.", 400);
-      } catch {
-        return jsonError("Enter a valid publicly accessible HTTPS URL for the header media.", 400);
+      if (headerMediaPath) {
+        if (!headerMediaPath.startsWith(`${auth.user.id}/`) || headerMediaPath.includes("..") || headerMediaPath.split("/").length !== 2) {
+          return jsonError("The uploaded campaign media path is invalid. Upload the file again.", 400);
+        }
+        const allowedTypes = mediaHeaderFormat === "IMAGE" ? ["image/jpeg", "image/png"]
+          : mediaHeaderFormat === "VIDEO" ? ["video/mp4"]
+            : ["application/pdf"];
+        if (!allowedTypes.includes(headerMediaMimeType)) return jsonError(`The selected file does not match this ${mediaHeaderFormat.toLowerCase()} header.`, 400);
+        if (!headerMediaFileName) return jsonError("The uploaded media file name is missing. Select the file again.", 400);
+
+        const objectName = headerMediaPath.split("/").pop()!;
+        const { data: storedFiles, error: storageError } = await auth.db.storage.from("campaign-media").list(auth.user.id, { search: objectName, limit: 10 });
+        if (storageError) throw storageError;
+        const uploadedFiles = (storedFiles || []) as unknown as Array<{ name: string; metadata?: Record<string, unknown> | null }>;
+        const storedFile = uploadedFiles.find((file) => file.name === objectName);
+        if (!storedFile) return jsonError("The uploaded file could not be found in Supabase Storage. Upload it again before creating the campaign.", 400);
+        const metadata = (storedFile.metadata || {}) as Record<string, unknown>;
+        const storedSize = Number(metadata.size || 0);
+        if (storedSize <= 0) return jsonError("Supabase could not verify the uploaded file. Please upload it again.", 400);
+        const sizeLimit = mediaHeaderFormat === "IMAGE" ? 5 * 1024 * 1024 : mediaHeaderFormat === "VIDEO" ? 16 * 1024 * 1024 : 100 * 1024 * 1024;
+        if (storedSize > sizeLimit) return jsonError(`The selected file exceeds the ${Math.round(sizeLimit / (1024 * 1024))} MB WhatsApp media limit.`, 400);
+        const storedMimeType = String(metadata.mimetype || metadata.contentType || "").toLowerCase();
+        if (storedMimeType && storedMimeType !== headerMediaMimeType) return jsonError("The uploaded file's content type does not match the selected template header. Upload it again.", 400);
+      } else if (headerMediaUrl) {
+        // Compatibility for older clients; the current dashboard uses private uploads.
+        try {
+          const mediaUrl = new URL(headerMediaUrl);
+          if (mediaUrl.protocol !== "https:") return jsonError("Header media must use a publicly accessible HTTPS URL.", 400);
+        } catch {
+          return jsonError("Enter a valid publicly accessible HTTPS URL for the header media.", 400);
+        }
+      } else {
+        return jsonError(`Upload a ${mediaHeaderFormat.toLowerCase()} file from your computer for this template's header.`, 400);
       }
-    } else if (headerMediaUrl) {
+    } else if (headerMediaPath || headerMediaUrl) {
       return jsonError("This template does not use an image, video or document header.", 400);
     }
     const buttonsComponent = components.find((component) => component.type === "BUTTONS") as (TemplateComponent & { buttons?: Array<{ type?: string; text?: string; url?: string }> }) | undefined;
@@ -103,6 +136,11 @@ export async function POST(request: Request) {
       variable_mapping: mapping,
       button_variable_mapping: buttonVariableMapping,
       header_media_url: headerMediaUrl || null,
+      header_media_path: headerMediaPath || null,
+      header_media_file_name: headerMediaFileName || null,
+      header_media_mime_type: headerMediaMimeType || null,
+      header_media_meta_id: null,
+      header_media_meta_id_created_at: null,
       audience: audienceTag ? { type: "tag", tag: audienceTag } : { type: "all_opted_in" },
       status: "draft",
     }).select("id").single();

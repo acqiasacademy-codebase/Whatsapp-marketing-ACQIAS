@@ -568,3 +568,18 @@ body:has(.bd-login-shell) { overflow: hidden; }
 @media (max-width: 760px) { .bd-import-skipped-banner { align-items: flex-start; flex-direction: column; } }
 
 .bd-import-template-help { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+
+
+.bd-campaign-media-upload { position: relative; display: flex; align-items: center; gap: 12px; padding: 14px; border: 1px dashed var(--bd-border-strong); border-radius: 11px; background: var(--bd-surface-muted); color: var(--bd-text); cursor: pointer; }
+.bd-campaign-media-upload > span { display: grid; gap: 3px; min-width: 0; }
+.bd-campaign-media-upload strong { font-size: 12px; font-weight: 650; }
+.bd-campaign-media-upload small, .bd-campaign-media-file small { display: block; color: var(--bd-muted); font-size: 11px; }
+.bd-campaign-media-upload input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.bd-campaign-media-upload:focus-within { outline: 2px solid var(--bd-blue); outline-offset: 2px; }
+.bd-campaign-media-file { display: flex; align-items: center; gap: 9px; margin-top: 8px; padding: 9px 11px; border: 1px solid var(--bd-border); border-radius: 9px; }
+.bd-campaign-media-file > span { flex: 1; min-width: 0; }
+.bd-campaign-media-file strong { display: block; overflow: hidden; color: var(--bd-text); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.bd-campaign-media-file button { display: grid; place-items: center; width: 28px; height: 28px; border: 0; border-radius: 7px; background: transparent; color: var(--bd-muted); cursor: pointer; }
+.bd-campaign-media-file button:hover { background: var(--bd-surface-muted); color: var(--bd-danger); }
+.bd-meta-template-media-preview { align-items: center; overflow: hidden; }
+.bd-meta-template-media-preview img, .bd-meta-template-media-preview video, .bd-meta-template-media-preview iframe { display: block; width: 112px; height: 90px; border: 0; border-radius: 7px; object-fit: cover; background: #111; }

@@ -78,21 +78,61 @@ export function readContactValue(contact: Record<string, unknown>, key: string) 
   return String(contact[key] ?? "");
 }
 
+export async function uploadWhatsAppMedia(input: {
+  file: Blob;
+  fileName: string;
+  mimeType: string;
+}): Promise<{ id: string }> {
+  const token = process.env.WHATSAPP_ACCESS_TOKEN;
+  const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
+  if (!token || !phoneNumberId) throw new Error("WhatsApp Cloud API credentials are not configured.");
+
+  const form = new FormData();
+  form.append("messaging_product", "whatsapp");
+  form.append("file", input.file, input.fileName);
+  form.append("type", input.mimeType);
+
+  const response = await fetch(`https://graph.facebook.com/${graphVersion}/${phoneNumberId}/media`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+    body: form,
+    cache: "no-store",
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const error = payload?.error;
+    throw new WhatsAppApiError(
+      error?.error_user_msg || error?.message || `WhatsApp media upload failed (${response.status}).`,
+      error?.code,
+      payload,
+    );
+  }
+  if (typeof payload?.id !== "string" || !payload.id) {
+    throw new Error("Meta accepted the media upload without returning a media ID.");
+  }
+  return { id: payload.id };
+}
+
 export async function sendTemplateMessage(input: {
   to: string;
   templateName: string;
   language: string;
   parameters?: string[];
-  headerMedia?: { type: "image" | "video" | "document"; link: string };
+  headerMedia?:
+    | { type: "image" | "video" | "document"; id: string; fileName?: string }
+    | { type: "image" | "video" | "document"; link: string };
   buttonParameters?: Array<{ index: number; text: string }>;
 }) {
   const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
   if (!phoneNumberId) throw new Error("WHATSAPP_PHONE_NUMBER_ID is not configured.");
   const components: Array<Record<string, unknown>> = [];
   if (input.headerMedia) {
+    const mediaObject = "id" in input.headerMedia
+      ? { id: input.headerMedia.id, ...(input.headerMedia.type === "document" && input.headerMedia.fileName ? { filename: input.headerMedia.fileName } : {}) }
+      : { link: input.headerMedia.link };
     components.push({
       type: "header",
-      parameters: [{ type: input.headerMedia.type, [input.headerMedia.type]: { link: input.headerMedia.link } }],
+      parameters: [{ type: input.headerMedia.type, [input.headerMedia.type]: mediaObject }],
     });
   }
   if (input.parameters?.length) {

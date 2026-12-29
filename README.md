@@ -310,23 +310,10 @@ The verify token must match exactly. For POST signature validation, `META_APP_SE
 This package is an implementation starter for a real Meta Cloud API integration. Meta account provisioning, number verification, business approval, template approval, consent collection and production secrets are business-side setup steps and are not completed by source code alone.
 
 
-### Campaign media headers
+### Campaign media uploads
 
-Campaigns support approved WhatsApp templates with `IMAGE`, `VIDEO`, and
-`DOCUMENT` headers. When creating a campaign, provide a public HTTPS media URL
-matching the selected template header type. Meta must be able to fetch the URL
-without cookies, authentication, or an expiring browser session. For production,
-host campaign assets on durable object storage/CDN (for example, Cloudflare R2
-with a public media hostname). Do not use temporary local-development URLs.
+Campaigns with Meta-approved IMAGE, VIDEO or DOCUMENT headers support file selection directly in the campaign composer. The selected asset is uploaded to the private Supabase Storage bucket `campaign-media`; the campaign stores its object path and the background worker uploads the file to the WhatsApp Cloud API `/media` endpoint before sending. Meta media IDs are cached on the campaign and refreshed before they expire, while the original file remains in Supabase for future retries.
 
-Apply the new migration `supabase/migrations/004_campaign_media_headers.sql`
-before deploying this version. Existing text-header campaigns are unaffected.
+Apply migrations `004_campaign_media_headers.sql`, `005_contact_deletion_and_history.sql`, `006_campaign_button_variables.sql` and `007_supabase_campaign_media_uploads.sql` in order if they have not already been applied. If migrations 004–006 are already applied in your project, run only `007_supabase_campaign_media_uploads.sql`. Migration 007 creates/configures the private `campaign-media` bucket and adds media path, file metadata and Meta media-ID cache columns. No public bucket, public media URL or external object-storage provider is required.
 
-
-### Contact deletion migration
-
-Before using the individual Delete contact action, apply `supabase/migrations/005_contact_deletion_and_history.sql` in the Supabase SQL Editor. Deleting a contact removes its contact and inbox conversation/message history, while preserving campaign delivery totals and anonymizing that recipient in historical campaign reports.
-
-Template previews in the dashboard are rendered from the components synced directly from Meta (header, body, footer and CTA buttons). Static CTA buttons remain part of the approved Meta template; image/video/document headers still require a publicly accessible media URL for each campaign send.
-
-Campaigns also support per-contact values for Meta dynamic URL CTA buttons that use one numbered URL placeholder (for example `{{1}}`). Map each dynamic URL button to a contact field (for example `custom_fields.course_link`). Store only the URL suffix in that field, because Meta appends it to the approved URL prefix. Static CTA buttons remain entirely defined by Meta and need no send-time mapping. Named or multi-part dynamic CTA URL placeholders are not supported yet. This requires `supabase/migrations/006_campaign_button_variables.sql`.
+Supported campaign uploads: JPG/PNG images (5 MB maximum), MP4 video (16 MB maximum), and PDF documents (100 MB maximum). The Supabase project's global Storage upload limit must also permit the selected file size. The worker requires the existing `NEXT_PUBLIC_SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `WHATSAPP_ACCESS_TOKEN` and `WHATSAPP_PHONE_NUMBER_ID` environment variables.

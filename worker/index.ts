@@ -1,6 +1,6 @@
 import dotenv from "dotenv";
 import { createClient } from "@supabase/supabase-js";
-import { readContactValue, sendTemplateMessage, WhatsAppApiError } from "../src/lib/whatsapp/client";
+import { readContactValue, sendTemplateMessage, uploadWhatsAppMedia, WhatsAppApiError } from "../src/lib/whatsapp/client";
 
 dotenv.config({ path: [".env.local", ".env"] });
 
@@ -44,6 +44,43 @@ function isRetryable(error: unknown) {
   return false;
 }
 
+async function resolveCampaignHeaderMedia(
+  campaign: Record<string, unknown>,
+  format: "image" | "video" | "document",
+): Promise<{ type: "image" | "video" | "document"; id: string; fileName?: string } | { type: "image" | "video" | "document"; link: string }> {
+  const fileName = String(campaign.header_media_file_name || "campaign-media");
+  const legacyUrl = String(campaign.header_media_url || "");
+  const storagePath = String(campaign.header_media_path || "");
+
+  if (!storagePath && legacyUrl) return { type: format, link: legacyUrl };
+  if (!storagePath) throw new Error(`This campaign is missing its ${format} header media. Edit the campaign or create it again with a media upload.`);
+
+  const cachedId = String(campaign.header_media_meta_id || "");
+  const cachedAt = Date.parse(String(campaign.header_media_meta_id_created_at || ""));
+  const cacheAge = Date.now() - cachedAt;
+  const mediaIdIsFresh = Boolean(cachedId && Number.isFinite(cachedAt) && cacheAge >= 0 && cacheAge < 29 * 24 * 60 * 60 * 1000);
+  if (mediaIdIsFresh) return { type: format, id: cachedId, ...(format === "document" ? { fileName } : {}) };
+
+  const { data: file, error: downloadError } = await db.storage.from("campaign-media").download(storagePath);
+  if (downloadError || !file) throw downloadError || new Error("The campaign media file could not be downloaded from Supabase Storage.");
+
+  const mimeType = String(campaign.header_media_mime_type || file.type || "").toLowerCase();
+  const validTypes = format === "image" ? ["image/jpeg", "image/png"]
+    : format === "video" ? ["video/mp4"]
+      : ["application/pdf"];
+  if (!validTypes.includes(mimeType)) throw new Error(`The stored media type does not match this ${format} template header.`);
+
+  const uploaded = await uploadWhatsAppMedia({ file, fileName, mimeType });
+  const uploadedAt = new Date().toISOString();
+  const { error: updateError } = await db.from("campaigns").update({
+    header_media_meta_id: uploaded.id,
+    header_media_meta_id_created_at: uploadedAt,
+  }).eq("id", String(campaign.id));
+  if (updateError) throw updateError;
+
+  return { type: format, id: uploaded.id, ...(format === "document" ? { fileName } : {}) };
+}
+
 async function processRecipient(recipient: Record<string, unknown>) {
   const recipientId = String(recipient.id);
   const campaignId = String(recipient.campaign_id);
@@ -59,7 +96,7 @@ async function processRecipient(recipient: Record<string, unknown>) {
 
     const [contactResult, campaignResult] = await Promise.all([
       db.from("contacts").select("id,name,phone,email,opted_in,unsubscribed_at,custom_fields").eq("id", recipient.contact_id).single(),
-      db.from("campaigns").select("id,name,template_name,template_language,variable_mapping,button_variable_mapping,template_id,status,header_media_url").eq("id", campaignId).single(),
+      db.from("campaigns").select("id,name,template_name,template_language,variable_mapping,button_variable_mapping,template_id,status,header_media_url,header_media_path,header_media_file_name,header_media_mime_type,header_media_meta_id,header_media_meta_id_created_at").eq("id", campaignId).single(),
     ]);
     if (contactResult.error?.code === "PGRST116" || (!contactResult.error && !contactResult.data)) {
       await db.from("campaign_recipients").update({ status: "cancelled", processing_started_at: null, retry_after: null, error_message: "Contact was deleted before this message could be sent." }).eq("id", recipientId);
@@ -109,18 +146,19 @@ async function processRecipient(recipient: Record<string, unknown>) {
       return;
     }
 
+    const headerFormat = String(((template.components as unknown as Array<Record<string, unknown>>).find((component) => component.type === "HEADER")?.format || "")).toUpperCase();
+    const mediaFormat = ["IMAGE", "VIDEO", "DOCUMENT"].includes(headerFormat)
+      ? headerFormat.toLowerCase() as "image" | "video" | "document"
+      : null;
+    const headerMedia = mediaFormat ? await resolveCampaignHeaderMedia(campaign, mediaFormat) : undefined;
+
     const result = await sendTemplateMessage({
       to: String(contact.phone),
       templateName: String(campaign.template_name),
       language: String(campaign.template_language),
       parameters,
       buttonParameters,
-      ...(campaign.header_media_url ? {
-        headerMedia: {
-          type: String(((template.components as unknown as Array<Record<string, unknown>>).find((component) => component.type === "HEADER")?.format || "IMAGE")).toLowerCase() as "image" | "video" | "document",
-          link: String(campaign.header_media_url),
-        },
-      } : {}),
+      headerMedia,
     });
     const wamid = result.messages?.[0]?.id;
     if (!wamid) throw new Error("Meta accepted the request without returning a message ID.");
@@ -146,7 +184,7 @@ async function processRecipient(recipient: Record<string, unknown>) {
       message_type: "template",
       body: preview,
       status: "sent",
-      metadata: { template_name: campaign.template_name, language: campaign.template_language, parameters, button_parameters: buttonParameters, header_media_url: campaign.header_media_url || null },
+      metadata: { template_name: campaign.template_name, language: campaign.template_language, parameters, button_parameters: buttonParameters, header_media_path: campaign.header_media_path || null, header_media_file_name: campaign.header_media_file_name || null },
       sent_at: now,
     });
     if (messageError) {
