@@ -36,10 +36,10 @@ export async function POST(request: Request) {
     const extension = format === "IMAGE" ? (mimeType === "image/png" ? "png" : "jpg")
       : format === "VIDEO" ? "mp4" : "pdf";
     const path = `${auth.user.id}/${crypto.randomUUID()}.${extension}`;
-    const { data, error } = await auth.db.storage.from(BUCKET).createSignedUploadUrl(path);
-    if (error || !data) throw error || new Error("Could not create a secure Supabase upload URL.");
-
-    return NextResponse.json({ path, token: data.token, bucket: BUCKET });
+    // The browser uploads with the authenticated Supabase session JWT. The
+    // storage.objects INSERT policy in migration 008 restricts this path to
+    // the current user's UUID folder. Do not create a signed URL here.
+    return NextResponse.json({ path, bucket: BUCKET });
   } catch (error) {
     return jsonError(errorMessage(error), 500);
   }

@@ -10,6 +10,7 @@ import { Select, SelectItem } from "@/components/ui/select";
 import { DataTable, EmptyState, Modal, PageHeading, PageError, SegmentedTabs, StatCard, StatGrid, StatusBadge, TableSkeleton, Toast, formatDate, formatNumber } from "@/components/ui";
 import { useDebouncedValue } from "@/lib/use-debounced-value";
 import { MetaTemplatePreview } from "@/components/meta-template-preview";
+import { createClient as createSupabaseBrowserClient } from "@/lib/supabase/client";
 
 type TemplateComponent = { type?: string; format?: string; text?: string; buttons?: Array<{ type?: string; text?: string; url?: string; phone_number?: string }> };
 type DynamicUrlButton = { buttonIndex: number; text: string; placeholder: string };
@@ -194,6 +195,15 @@ export function CampaignsScreen() {
     const projectUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
     const publishableKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
     if (!projectUrl || !publishableKey) throw new Error("Supabase browser configuration is missing.");
+
+    // TUS uploads using a user JWT are authorized by storage.objects RLS.
+    // The API route has already verified the same signed-in user and scoped
+    // the object path to that user's UUID folder.
+    const supabase = createSupabaseBrowserClient();
+    const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+    const accessToken = sessionData.session?.access_token;
+    if (sessionError || !accessToken) throw new Error("Your Supabase session has expired. Sign in again and retry the upload.");
+
     const parsedProjectUrl = new URL(projectUrl);
     const projectRefMatch = parsedProjectUrl.hostname.match(/^([a-z0-9]+)\.supabase\.co$/i);
     const storageOrigin = projectRefMatch ? `https://${projectRefMatch[1]}.storage.supabase.co` : projectUrl.replace(/\/$/, "");
@@ -210,7 +220,7 @@ export function CampaignsScreen() {
         "Tus-Resumable": "1.0.0",
         "Upload-Length": String(file.size),
         "Upload-Metadata": metadata,
-        "x-signature": String(ticketPayload.token),
+        authorization: `Bearer ${accessToken}`,
         apikey: publishableKey,
       },
     });
@@ -228,7 +238,7 @@ export function CampaignsScreen() {
           "Tus-Resumable": "1.0.0",
           "Upload-Offset": String(offset),
           "Content-Type": "application/offset+octet-stream",
-          "x-signature": String(ticketPayload.token),
+          authorization: `Bearer ${accessToken}`,
           apikey: publishableKey,
         },
         body: file.slice(offset, end),

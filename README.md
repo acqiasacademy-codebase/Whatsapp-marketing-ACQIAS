@@ -317,3 +317,8 @@ Campaigns with Meta-approved IMAGE, VIDEO or DOCUMENT headers support file selec
 Apply migrations `004_campaign_media_headers.sql`, `005_contact_deletion_and_history.sql`, `006_campaign_button_variables.sql` and `007_supabase_campaign_media_uploads.sql` in order if they have not already been applied. If migrations 004–006 are already applied in your project, run only `007_supabase_campaign_media_uploads.sql`. Migration 007 creates/configures the private `campaign-media` bucket and adds media path, file metadata and Meta media-ID cache columns. No public bucket, public media URL or external object-storage provider is required.
 
 Supported campaign uploads: JPG/PNG images (5 MB maximum), MP4 video (16 MB maximum), and PDF documents (100 MB maximum). The Supabase project's global Storage upload limit must also permit the selected file size. The worker requires the existing `NEXT_PUBLIC_SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `WHATSAPP_ACCESS_TOKEN` and `WHATSAPP_PHONE_NUMBER_ID` environment variables.
+
+
+### Campaign media storage permissions
+
+Apply `supabase/migrations/008_campaign_media_storage_rls.sql` after migration 007. It permits authenticated uploads only into the signed-in user's UUID folder in the private `campaign-media` bucket. The browser sends its Supabase session JWT for TUS uploads; anonymous uploads remain disabled.
