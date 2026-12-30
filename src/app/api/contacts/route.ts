@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getAuthedAdmin } from "@/lib/supabase/server";
 import { jsonError, errorMessage } from "@/lib/http";
 import { readContactFilters } from "@/lib/contact-filters";
+import { normalizeWhatsAppPhone } from "@/lib/phone";
 
 export const dynamic = "force-dynamic";
 
@@ -14,11 +15,7 @@ type ContactInput = {
 };
 
 function normalizePhone(value: unknown) {
-  const raw = String(value ?? "").trim();
-  if (!raw.startsWith("+")) return null;
-  const digits = raw.replace(/\D/g, "");
-  if (digits.length < 8 || digits.length > 15 || digits.startsWith("0")) return null;
-  return `+${digits}`;
+  return normalizeWhatsAppPhone(value);
 }
 
 function normalizeTags(value: unknown): { tags: string[] } | { error: string } {
@@ -90,7 +87,7 @@ export async function POST(request: Request) {
     if (!body || typeof body !== "object" || Array.isArray(body)) return jsonError("The contact details are invalid.", 400);
 
     const phone = normalizePhone(body.phone);
-    if (!phone) return jsonError("Enter a valid phone number with its country code, for example +91 98765 43210.", 400);
+    if (!phone) return jsonError("Enter a valid mobile number. Indian 10-digit numbers are automatically saved with +91.", 400);
 
     const name = String(body.name ?? "").trim();
     if (name.length > 120) return jsonError("Contact names must be 120 characters or fewer.", 400);
@@ -166,6 +163,35 @@ export async function PATCH(request: Request) {
       .select("id,name,phone,email,tags,opted_in,opted_in_at,unsubscribed_at,custom_fields,created_at").single();
     if (error) throw error;
     return NextResponse.json({ contact: data, message: "Contact updated successfully." });
+  } catch (error) {
+    return jsonError(errorMessage(error), 500);
+  }
+}
+
+
+export async function DELETE(request: Request) {
+  try {
+    const auth = await getAuthedAdmin();
+    if (!auth) return jsonError("Unauthorized", 401);
+
+    const id = new URL(request.url).searchParams.get("id") || "";
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)) {
+      return jsonError("A valid contact ID is required.", 400);
+    }
+
+    const { data: deleted, error } = await auth.db.rpc("delete_contact_and_anonymize", { p_contact_id: id });
+    if (error) {
+      if (["42883", "PGRST202"].includes((error as { code?: string }).code || "")) {
+        return jsonError("Contact deletion is not enabled in the database yet. Apply supabase/migrations/005_contact_deletion_and_history.sql and try again.", 409);
+      }
+      throw error;
+    }
+    if (!deleted) return jsonError("This contact no longer exists. Refresh the contact list.", 404);
+
+    return NextResponse.json({
+      deleted: true,
+      message: "Contact deleted. Queued sends were cancelled, inbox history was removed and past campaign records were anonymized.",
+    });
   } catch (error) {
     return jsonError(errorMessage(error), 500);
   }

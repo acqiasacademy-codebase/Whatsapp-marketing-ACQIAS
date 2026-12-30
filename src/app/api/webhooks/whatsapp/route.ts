@@ -1,6 +1,7 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/server";
+import { normalizeWhatsAppPhone } from "@/lib/phone";
 
 export const dynamic = "force-dynamic";
 
@@ -14,8 +15,7 @@ function verifySignature(rawBody: string, signature: string | null) {
 }
 
 function toPhone(value: string) {
-  const digits = value.replace(/\D/g, "");
-  return digits.length >= 8 && digits.length <= 15 ? `+${digits}` : "";
+  return normalizeWhatsAppPhone(value) || "";
 }
 
 function metaTimestamp(value?: string) {
@@ -100,14 +100,15 @@ export async function POST(request: Request) {
           }
           // Honour explicit opt-out keywords sent by customers. A re-opt-in must
           // be collected through a separate consent process, not inferred here.
-          const optOutWords = new Set(["stop", "unsubscribe", "opt out", "opt-out", "cancel", "end", "quit"]);
-          if (optOutWords.has(preview.trim().toLowerCase())) {
+          const normalizedOptOut = preview.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
+          const optOutWords = new Set(["stop", "stop all", "stopall", "unsubscribe", "unsubscribe all", "opt out", "optout", "cancel", "end", "quit"]);
+          if (optOutWords.has(normalizedOptOut)) {
             const { error: optOutError } = await db.from("contacts").update({ opted_in: false, unsubscribed_at: new Date().toISOString(), opt_in_source: null, opted_in_at: null }).eq("id", contact.id);
             if (optOutError) throw optOutError;
           }
 
           const { data: existingConversation, error: existingError } = await db.from("conversations")
-            .select("id,unread_count").eq("contact_id", contact.id).maybeSingle();
+            .select("id").eq("contact_id", contact.id).maybeSingle();
           if (existingError) throw existingError;
           const messageTime = metaTimestamp(message.timestamp);
           let conversationId = existingConversation?.id;
@@ -137,12 +138,11 @@ export async function POST(request: Request) {
           if (messageError?.code === "23505") continue;
           if (messageError) throw messageError;
 
-          const { error: conversationUpdateError } = await db.from("conversations").update({
-            unread_count: (existingConversation?.unread_count ?? 0) + 1,
-            last_message_at: messageTime,
-            last_message_preview: preview.slice(0, 180),
-            updated_at: new Date().toISOString(),
-          }).eq("id", conversationId);
+          const { error: conversationUpdateError } = await db.rpc("increment_conversation_unread", {
+            p_conversation_id: conversationId,
+            p_message_time: messageTime,
+            p_preview: preview.slice(0, 180),
+          });
           if (conversationUpdateError) throw conversationUpdateError;
         }
 
@@ -154,52 +154,23 @@ export async function POST(request: Request) {
           if (!status.id || !status.status) continue;
           const eventTime = metaTimestamp(status.timestamp);
           const errorText = status.errors?.map((item) => item.message || item.title || `Meta error ${item.code || ""}`).join("; ") || null;
-          const { error: eventError } = await db.from("message_events").insert({ wamid: status.id, status: status.status, payload: rawStatus });
+          const eventKey = createHash("md5")
+            .update(`${status.id}|${status.status}|${status.timestamp || ""}`)
+            .digest("hex");
+          const { error: eventError } = await db.from("message_events").upsert({
+            event_key: eventKey,
+            wamid: status.id,
+            status: status.status,
+            payload: rawStatus,
+          }, { onConflict: "event_key", ignoreDuplicates: true });
           if (eventError) throw eventError;
-          const { data: previousMessage, error: previousMessageError } = await db.from("messages").select("status").eq("wamid", status.id).maybeSingle();
-          if (previousMessageError) throw previousMessageError;
-          const priority: Record<string, number> = { received: 0, sent: 1, delivered: 2, read: 3, failed: 4 };
-          const previousPriority = priority[previousMessage?.status || ""] ?? -1;
-          const nextPriority = priority[status.status] ?? -1;
-          // Status webhooks can be retried or arrive out of order. Never move a
-          // message backwards (for example, read -> delivered).
-          if (previousMessage && (nextPriority < previousPriority || (status.status === "failed" && ["delivered", "read"].includes(previousMessage.status)))) continue;
-          const updates: Record<string, unknown> = { status: status.status };
-          if (status.status === "sent") updates.sent_at = eventTime;
-          if (status.status === "delivered") updates.delivered_at = eventTime;
-          if (status.status === "read") updates.read_at = eventTime;
-          if (status.status === "failed") updates.error_message = errorText;
-          const { data: updatedMessage, error: updateMessageError } = await db.from("messages").update(updates).eq("wamid", status.id)
-            .select("campaign_id,recipient_id").maybeSingle();
-          if (updateMessageError) throw updateMessageError;
-          if (updatedMessage?.recipient_id) {
-            const recipientUpdates: Record<string, unknown> = { status: status.status };
-            if (status.status === "sent") recipientUpdates.sent_at = eventTime;
-            if (status.status === "delivered") recipientUpdates.delivered_at = eventTime;
-            if (status.status === "read") recipientUpdates.read_at = eventTime;
-            if (status.status === "failed") {
-              recipientUpdates.failed_at = eventTime;
-              recipientUpdates.error_message = errorText;
-            }
-            const { error: recipientUpdateError } = await db.from("campaign_recipients").update(recipientUpdates).eq("id", updatedMessage.recipient_id);
-            if (recipientUpdateError) throw recipientUpdateError;
-          } else {
-            const { data: recipient, error: recipientUpdateError } = await db.from("campaign_recipients").update({
-              status: status.status,
-              ...(status.status === "delivered" ? { delivered_at: eventTime } : {}),
-              ...(status.status === "read" ? { read_at: eventTime } : {}),
-              ...(status.status === "failed" ? { failed_at: eventTime, error_message: errorText } : {}),
-            }).eq("wamid", status.id).select("campaign_id").maybeSingle();
-            if (recipientUpdateError) throw recipientUpdateError;
-            if (recipient?.campaign_id) {
-              const { error: statsError } = await db.rpc("refresh_campaign_stats", { p_campaign_id: recipient.campaign_id });
-              if (statsError) throw statsError;
-            }
-          }
-          if (updatedMessage?.campaign_id) {
-            const { error: statsError } = await db.rpc("refresh_campaign_stats", { p_campaign_id: updatedMessage.campaign_id });
-            if (statsError) throw statsError;
-          }
+          const { error: applyStatusError } = await db.rpc("apply_whatsapp_status", {
+            p_wamid: status.id,
+            p_status: status.status,
+            p_event_at: eventTime,
+            p_error: errorText,
+          });
+          if (applyStatusError) throw applyStatusError;
         }
       }
     }

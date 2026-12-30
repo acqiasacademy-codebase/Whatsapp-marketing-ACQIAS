@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getAuthedAdmin } from "@/lib/supabase/server";
 import { jsonError, errorMessage } from "@/lib/http";
+import { normalizeWhatsAppPhone } from "@/lib/phone";
 
 export const maxDuration = 60;
 
@@ -15,11 +16,7 @@ function explicitlyFalse(value: unknown) {
 }
 
 function normalizePhone(value: unknown) {
-  const raw = String(value ?? "").trim();
-  if (!raw) return null;
-  const digits = raw.replace(/\D/g, "");
-  if (digits.length < 8 || digits.length > 15) return null;
-  return `+${digits}`;
+  return normalizeWhatsAppPhone(value);
 }
 
 function splitTags(value: unknown) {
@@ -43,12 +40,12 @@ export async function POST(request: Request) {
     const contacts = new Map<string, Record<string, unknown>>();
     const explicitNoPhones = new Set<string>();
     const explicitYesPhones = new Set<string>();
-    const reserved = new Set(["name", "full_name", "phone", "phone_number", "mobile", "email", "tags", "opted_in", "optin", "consent"]);
+    const reserved = new Set(["name", "full_name", "phone", "phone_number", "mobile", "whatsapp_number", "email", "tags", "opted_in", "optin", "consent"]);
     rows.forEach((row, index) => {
-      const phoneValue = row.phone ?? row.phone_number ?? row.mobile ?? row.Phone ?? row.Mobile;
+      const phoneValue = row.phone ?? row.phone_number ?? row.mobile ?? row.whatsapp_number ?? row.Phone ?? row.Mobile ?? row.WhatsApp_Number;
       const phone = normalizePhone(phoneValue);
       if (!phone) {
-        invalid.push({ row: index + 2, reason: "Missing or invalid phone number. Use an international number with country code." });
+        invalid.push({ row: index + 2, reason: "Missing or invalid phone number. Indian 10-digit mobile numbers are accepted and receive +91 automatically; international numbers must include +country code." });
         return;
       }
       const optInValue = row.opted_in ?? row.optin ?? row.consent;
@@ -57,7 +54,7 @@ export async function POST(request: Request) {
       const optedIn = !explicitlyFalse(optInValue) && (consentConfirmed || truthy(optInValue));
       const previousInFile = contacts.get(phone);
       const customFields = Object.fromEntries(
-        Object.entries(row).filter(([key]) => !reserved.has(key.toLowerCase()) && !["phone_number", "mobile"].includes(key.toLowerCase())),
+        Object.entries(row).filter(([key]) => !reserved.has(key.toLowerCase()) && !["phone_number", "mobile", "whatsapp_number"].includes(key.toLowerCase())),
       );
       const nameValue = String(row.name ?? row.full_name ?? row.Name ?? "").trim();
       const emailValue = String(row.email ?? row.Email ?? "").trim();

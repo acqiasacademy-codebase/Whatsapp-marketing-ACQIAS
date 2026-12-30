@@ -25,7 +25,13 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
     if (latestInboundError) throw latestInboundError;
     const { error: unreadError } = await auth.db.from("conversations").update({ unread_count: 0 }).eq("id", id);
     if (unreadError) throw unreadError;
-    return NextResponse.json({ conversation: { ...conversation, contact, lastInboundAt: latestInbound?.created_at || null }, messages: (messages || []).reverse() });
+    return NextResponse.json({
+      conversation: { ...conversation, contact, lastInboundAt: latestInbound?.created_at || null },
+      messages: (messages || []).reverse(),
+      // Let the browser calculate the reply window against the server clock,
+      // not a potentially misconfigured device clock.
+      serverNow: new Date().toISOString(),
+    });
   } catch (error) {
     return jsonError(errorMessage(error), 500);
   }

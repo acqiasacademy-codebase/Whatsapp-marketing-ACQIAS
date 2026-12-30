@@ -17,7 +17,7 @@ export async function POST(_request: Request, context: { params: Promise<{ id: s
     const now = new Date().toISOString();
     const { data: retried, error: retryError } = await auth.db.from("campaign_recipients")
       .update({ status: "queued", attempt_count: 0, error_message: null, failed_at: null, retry_after: null, processing_started_at: null, queued_at: now })
-      .eq("campaign_id", id).eq("status", "failed").is("wamid", null)
+      .eq("campaign_id", id).eq("status", "failed").is("wamid", null).not("contact_id", "is", null)
       .select("id");
     if (retryError) throw retryError;
     const count = retried?.length || 0;

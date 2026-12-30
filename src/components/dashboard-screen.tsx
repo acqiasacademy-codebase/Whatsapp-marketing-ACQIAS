@@ -9,7 +9,7 @@ import { DataTable, EmptyState, PageHeading, PageError, StatCard, StatGrid, Stat
 import { Skeleton } from "@/components/ui/skeleton";
 
 type DashboardData = {
-  stats: { contacts: number; optedIn: number; campaigns: number; sent: number; delivered: number; read: number; failed: number; deliveryRate: number };
+  stats: { contacts: number; optedIn: number; campaigns: number; attempted: number; sent: number; pending: number; delivered: number; read: number; failed: number; unknown: number; deliveryRate: number };
   chart: Array<{ day: string; sent: number }>;
   recentCampaigns: Array<{ id: string; name: string; status: string; total_recipients: number; sent_count: number; delivered_count: number; read_count: number; failed_count: number; created_at: string }>;
 };
@@ -68,8 +68,8 @@ export function DashboardScreen() {
     const max = Math.max(0, ...values);
     return max > 0 ? values.indexOf(max) : -1;
   }, [data]);
-  const sent = stats?.sent || 0;
-  const share = (value?: number) => (sent ? Math.round(((value || 0) / sent) * 100) : 0);
+  const attempted = stats?.attempted || 0;
+  const share = (value?: number) => (attempted ? Math.round(((value || 0) / attempted) * 100) : 0);
 
   return (
     <>
@@ -84,7 +84,7 @@ export function DashboardScreen() {
       <StatGrid label="Workspace summary">
         <StatCard loading={loading} icon={<Users />} href="/contacts" label="Contacts" value={formatNumber(stats?.contacts)} foot={`${formatNumber(stats?.optedIn)} opted in for marketing`} />
         <StatCard loading={loading} icon={<Send />} href="/campaigns" label="Campaigns" value={formatNumber(stats?.campaigns)} foot="All-time campaigns" />
-        <StatCard loading={loading} icon={<MessageCircle />} href="/reports" label="Messages sent" value={formatNumber(stats?.sent)} foot={`${formatNumber(stats?.delivered)} delivered`} />
+        <StatCard loading={loading} icon={<MessageCircle />} href="/reports" label="Messages sent" value={formatNumber(stats?.sent)} foot={`${formatNumber(stats?.sent)} accepted by WhatsApp`} />
         <StatCard loading={loading} icon={<Gauge />} href="/reports" label="Delivery rate" value={`${stats?.deliveryRate || 0}%`} foot={`${formatNumber(stats?.failed)} failed messages`} />
       </StatGrid>
 
@@ -129,9 +129,11 @@ export function DashboardScreen() {
               <DotGauge percent={stats?.deliveryRate || 0} />
               <div className="bd-legend">
                 {[
+                  { name: "Awaiting status", value: stats?.pending, color: "var(--bd-muted)" },
                   { name: "Delivered", value: stats?.delivered, color: "var(--bd-accent)" },
                   { name: "Read", value: stats?.read, color: "var(--bd-blue)" },
                   { name: "Failed", value: stats?.failed, color: "var(--bd-danger)" },
+                  { name: "Outcome unknown", value: stats?.unknown, color: "var(--bd-warning)" },
                 ].map((row) => (
                   <div className="bd-legend-row" key={row.name}>
                     <div className="bd-legend-top"><span className="bd-legend-name"><i className="bd-legend-dot" style={{ background: row.color }} />{row.name}</span><strong>{formatNumber(row.value)} · {share(row.value)}%</strong></div>
@@ -182,7 +184,7 @@ export function DashboardScreen() {
           <div className="bd-quick-list">
             <Link href="/contacts" className="bd-quick-tile">
               <span className="bd-quick-icon tone-blue"><Contact aria-hidden="true" /></span>
-              <span className="bd-quick-text"><strong>Manage contacts</strong><small>Add one contact or import a CSV file</small></span>
+              <span className="bd-quick-text"><strong>View all contacts</strong><small>Browse, search, add and import saved contact</small></span>
               <span className="bd-round-arrow"><ArrowUpRight aria-hidden="true" /></span>
             </Link>
             <Link href="/campaigns" className="bd-quick-tile">

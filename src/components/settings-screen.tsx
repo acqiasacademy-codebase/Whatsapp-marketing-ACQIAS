@@ -40,7 +40,7 @@ type TestTemplate = {
 };
 type TestOptions = { contacts: TestContact[]; templates: TestTemplate[] };
 type TestMessageResult = {
-  wamid: string;
+  wamid?: string | null;
   status: string;
   sent_at?: string | null;
   delivered_at?: string | null;
@@ -200,7 +200,7 @@ export function SettingsScreen() {
         body: JSON.stringify({ contactId: selectedContactId, templateId: selectedTemplateId, parameters, consentConfirmed: true }),
       });
       const payload = await response.json();
-      if (!response.ok && !payload.accepted) throw new Error(payload.error || "The test message could not be sent.");
+      if (!response.ok && !payload.accepted && !payload.status) throw new Error(payload.error || "The test message could not be sent.");
       setTestResult(payload as TestMessageResult);
       setConsentConfirmed(false);
     } catch (err) {
@@ -232,9 +232,11 @@ export function SettingsScreen() {
       ? "WhatsApp confirmed that the test message was delivered."
       : testResult?.status === "failed"
         ? `WhatsApp reported a delivery failure${testResult.error_message ? `: ${testResult.error_message}` : "."}`
-        : testResult?.trackingTimedOut
-          ? "Meta accepted the message, but no delivery update arrived. Check that the WhatsApp webhook is subscribed to the messages field."
-          : testResult?.warning || "Meta accepted the message. Waiting for a delivery update from the WhatsApp webhook.";
+        : testResult?.status === "unknown"
+      ? testResult.error_message || testResult.warning || "The send outcome is unknown. Check WhatsApp Manager before retrying."
+      : testResult?.trackingTimedOut
+        ? "Meta accepted the message, but no delivery update arrived. Check that the WhatsApp webhook is subscribed to the messages field."
+        : testResult?.warning || "Meta accepted the message. Waiting for a delivery update from the WhatsApp webhook.";
 
   return (
     <>
@@ -395,16 +397,16 @@ export function SettingsScreen() {
                 </div>
                 <div className="bd-test-result-content">
                   <div className="bd-test-result-heading">
-                    <strong>{testResult.status === "read" ? "Message read" : testResult.status === "delivered" ? "Message delivered" : testResult.status === "failed" ? "Delivery failed" : "Message accepted by Meta"}</strong>
+                    <strong>{testResult.status === "read" ? "Message read" : testResult.status === "delivered" ? "Message delivered" : testResult.status === "failed" ? "Delivery failed" : testResult.status === "unknown" ? "Send outcome unknown" : "Message accepted by Meta"}</strong>
                     <StatusBadge status={testResult.status} />
                   </div>
                   <p>{testStatusText}</p>
                   {testResult.wamid && <div className="bd-test-result-meta">Message ID: <code>{testResult.wamid}</code></div>}
                   {testResult.warning && <div className="bd-field-hint">{testResult.warning}</div>}
-                  <div className="bd-test-result-actions">
-                    <Button variant="secondary" size="sm" onClick={() => void copy(testResult.wamid)}><Copy size={12} /> Copy message ID</Button>
+                  {testResult.wamid && <div className="bd-test-result-actions">
+                    <Button variant="secondary" size="sm" onClick={() => void copy(testResult.wamid || "")}><Copy size={12} /> Copy message ID</Button>
                     <Button variant="secondary" size="sm" onClick={() => void refreshTestStatus()} disabled={checkingTestStatus}><RefreshCw size={12} /> {checkingTestStatus ? "Checking…" : "Refresh status"}</Button>
-                  </div>
+                  </div>}
                 </div>
               </div>
             )}

@@ -7,11 +7,10 @@ import {
   ArrowUpRight,
   BarChart3,
   BookOpen,
-  ChevronRight,
   ChevronsUpDown,
+  ContactRound,
   LayoutDashboard,
   LogOut,
-  Menu,
   MessageCircle,
   Send,
   Settings,
@@ -27,6 +26,7 @@ const navigationGroups = [
     items: [
       { label: "Overview", href: "/dashboard", icon: LayoutDashboard },
       { label: "Contacts", href: "/contacts", icon: Users },
+      { label: "Leads", href: "/leads", icon: ContactRound },
       { label: "WhatsApp inbox", href: "/inbox", icon: MessageCircle },
     ],
   },
@@ -139,23 +139,6 @@ export function AppShell({ email, children }: { email: string; children: React.R
         </div>
       </aside>
       <main className="bd-main-area">
-        <header className="bd-topbar">
-          <div className="bd-topbar-left">
-            <Button
-              variant="ghost"
-              size="icon"
-              className="bd-icon-button bd-mobile-menu"
-              aria-label="Open navigation menu"
-              onClick={() => setMenuOpen(true)}
-            >
-              <Menu />
-            </Button>
-            <nav className="bd-breadcrumb" aria-label="Breadcrumb">
-              <Link href="/dashboard">Dashboard</Link>
-              {currentTitle && currentTitle !== "Overview" && <><ChevronRight aria-hidden="true" /><strong>{currentTitle}</strong></>}
-            </nav>
-          </div>
-        </header>
         <div className="bd-content">{children}</div>
       </main>
     </div>

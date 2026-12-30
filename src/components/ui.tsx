@@ -25,7 +25,7 @@ export function StatusBadge({ status }: { status: string }) {
     ? "success"
     : ["failed", "rejected", "paused", "cancelled", "disabled", "opted out", "not opted in"].includes(normalized)
       ? "destructive"
-      : ["queued", "running", "pending", "processing", "in_appeal"].includes(normalized)
+      : ["queued", "running", "pending", "processing", "unknown", "in_appeal"].includes(normalized)
         ? "warning"
         : "muted";
   return <Badge variant={variant} className="bd-status-chip">{status.toLowerCase().replaceAll("_", " ")}</Badge>;
