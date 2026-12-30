@@ -6,16 +6,32 @@ import { jsonError, errorMessage } from "@/lib/http";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
     const auth = await getAuthedAdmin();
     if (!auth) return jsonError("Unauthorized", 401);
-    const { data, error } = await auth.db
-      .from("campaigns")
-      .select("id,name,status,total_recipients,sent_count,delivered_count,read_count,failed_count,created_at,started_at,completed_at,template_name,template_language,audience,template_id,header_media_path,header_media_file_name")
-      .order("created_at", { ascending: false }).order("id", { ascending: false }).limit(250);
+    const url = new URL(request.url);
+    const page = Math.max(1, Math.min(100000, Number.parseInt(url.searchParams.get("page") || "1", 10) || 1));
+    const pageSize = Math.max(10, Math.min(100, Number.parseInt(url.searchParams.get("pageSize") || "50", 10) || 50));
+    const rawQuery = (url.searchParams.get("q") || "").trim();
+    const query = rawQuery.replace(/[^\p{L}\p{N}\s+@._-]/gu, "").slice(0, 80).trim();
+    const rawStatus = (url.searchParams.get("status") || "all").toLowerCase();
+    const validStatuses = ["queued", "running", "completed", "failed", "cancelled"];
+    const status = validStatuses.includes(rawStatus) ? rawStatus : "all";
+
+    let campaignsQuery = auth.db.from("campaigns").select(
+      "id,name,status,total_recipients,sent_count,delivered_count,read_count,failed_count,unknown_count,created_at,started_at,completed_at,template_name,template_language,audience,template_id,header_media_path,header_media_file_name",
+      { count: "exact" },
+    );
+    if (status !== "all") campaignsQuery = campaignsQuery.eq("status", status);
+    if (query) campaignsQuery = campaignsQuery.or(`name.ilike.%${query}%,template_name.ilike.%${query}%`);
+    const offset = (page - 1) * pageSize;
+    const { data, count, error } = await campaignsQuery
+      .order("created_at", { ascending: false }).order("id", { ascending: false })
+      .range(offset, offset + pageSize - 1);
     if (error) throw error;
-    return NextResponse.json({ campaigns: data || [] });
+    const total = count || 0;
+    return NextResponse.json({ campaigns: data || [], total, page, pageSize, totalPages: Math.max(1, Math.ceil(total / pageSize)) });
   } catch (error) {
     return jsonError(errorMessage(error), 500);
   }

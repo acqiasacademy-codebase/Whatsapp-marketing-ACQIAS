@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { CheckCheck, ChevronLeft, ChevronRight, Eye, FileText, PauseCircle, Plus, RefreshCw, Search, Send, Users, Upload, X } from "lucide-react";
+import { CheckCheck, ChevronLeft, ChevronRight, Eye, FileText, PauseCircle, Plus, RefreshCw, Search, Send, Users, Upload, X, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -24,10 +24,11 @@ function dynamicUrlButtons(components: TemplateComponent[] = []): DynamicUrlButt
   });
 }
 type Template = { id: string; name: string; language: string; category: string; status: string; components: TemplateComponent[] };
-type Campaign = { id: string; name: string; status: string; total_recipients: number; sent_count: number; delivered_count: number; read_count: number; failed_count: number; created_at: string; started_at?: string | null; completed_at?: string | null; template_name: string; template_language?: string; audience?: { type?: string; tag?: string } };
+type Campaign = { id: string; name: string; status: string; total_recipients: number; sent_count: number; delivered_count: number; read_count: number; failed_count: number; unknown_count: number; created_at: string; started_at?: string | null; completed_at?: string | null; template_name: string; template_language?: string; audience?: { type?: string; tag?: string } };
 type ContactSample = { id: string; name: string; phone: string; email?: string | null; custom_fields?: Record<string, unknown> };
 type Recipient = { id: string; contact_id: string | null; phone: string; name: string; status: string; attempt_count: number; error_message: string | null; queued_at: string; sent_at: string | null; delivered_at: string | null; read_at: string | null; wamid: string | null };
 const RECIPIENT_PAGE_SIZE = 50;
+const CAMPAIGN_PAGE_SIZE = 50;
 
 function bodyVariableCount(components: TemplateComponent[] = []) {
   const body = components.find((component) => component.type === "BODY")?.text || "";
@@ -36,7 +37,7 @@ function bodyVariableCount(components: TemplateComponent[] = []) {
 }
 
 function contactField(contact: ContactSample | null, key: string) {
-  if (!contact) return "sample value";
+  if (!contact) return "";
   if (key === "name" || key === "phone" || key === "email") return String(contact[key] || "");
   if (key.startsWith("custom_fields.")) return String(contact.custom_fields?.[key.slice("custom_fields.".length)] ?? "");
   return "";
@@ -56,6 +57,9 @@ export function CampaignsScreen() {
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
+  const [campaignPage, setCampaignPage] = useState(1);
+  const [campaignTotal, setCampaignTotal] = useState(0);
+  const [campaignTotalPages, setCampaignTotalPages] = useState(1);
   const [modalOpen, setModalOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [name, setName] = useState("");
@@ -85,30 +89,34 @@ export function CampaignsScreen() {
   const [detailsLoading, setDetailsLoading] = useState(false);
   const [retrying, setRetrying] = useState(false);
   const [cancelling, setCancelling] = useState(false);
+  const [deletingCampaign, setDeletingCampaign] = useState(false);
   const [exportingRecipients, setExportingRecipients] = useState(false);
   const debouncedQuery = useDebouncedValue(query, 220);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [campaignResponse, templateResponse, dashboardResponse, tagsResponse] = await Promise.all([
-        fetch("/api/campaigns", { cache: "no-store" }),
+      const campaignParams = new URLSearchParams({ page: String(campaignPage), pageSize: String(CAMPAIGN_PAGE_SIZE), q: debouncedQuery, status: statusFilter });
+      const [campaignResponse, templateResponse, audienceResponse, tagsResponse] = await Promise.all([
+        fetch(`/api/campaigns?${campaignParams.toString()}`, { cache: "no-store" }),
         fetch("/api/templates", { cache: "no-store" }),
-        fetch("/api/dashboard", { cache: "no-store" }),
+        fetch("/api/campaigns/audience", { cache: "no-store" }),
         fetch("/api/contacts/tags", { cache: "no-store" }),
       ]);
-      const [campaignPayload, templatePayload, dashboardPayload, tagsPayload] = await Promise.all([campaignResponse.json(), templateResponse.json(), dashboardResponse.json(), tagsResponse.json()]);
+      const [campaignPayload, templatePayload, audiencePayload, tagsPayload] = await Promise.all([campaignResponse.json(), templateResponse.json(), audienceResponse.json(), tagsResponse.json()]);
       if (!campaignResponse.ok) throw new Error(campaignPayload.error || "Could not load campaigns.");
       if (!templateResponse.ok) throw new Error(templatePayload.error || "Could not load templates.");
-      if (!dashboardResponse.ok) throw new Error(dashboardPayload.error || "Could not load the eligible campaign audience.");
+      if (!audienceResponse.ok) throw new Error(audiencePayload.error || "Could not load the eligible campaign audience.");
       setCampaigns(campaignPayload.campaigns || []);
+      setCampaignTotal(Number(campaignPayload.total || 0));
+      setCampaignTotalPages(Number(campaignPayload.totalPages || 1));
       setTemplates(templatePayload.templates || []);
-      setEligible(dashboardPayload.stats?.optedIn || 0);
+      setEligible(Number(audiencePayload.count || 0));
       setTags(tagsResponse.ok ? tagsPayload.tags || [] : []);
       setLoadError("");
     } catch (err) { setLoadError(err instanceof Error ? err.message : "Campaign data unavailable."); }
     finally { setLoading(false); }
-  }, []);
+  }, [campaignPage, debouncedQuery, statusFilter]);
   useEffect(() => { void load(); }, [load]);
 
   const selectedTemplate = useMemo(() => templates.find((template) => template.id === templateId), [templates, templateId]);
@@ -140,11 +148,7 @@ export function CampaignsScreen() {
     return () => { active = false; };
   }, [modalOpen, audienceTag]);
 
-  const filteredCampaigns = useMemo(() => campaigns.filter((campaign) => {
-    const matchesQuery = `${campaign.name} ${campaign.template_name}`.toLowerCase().includes(debouncedQuery.toLowerCase());
-    const matchesStatus = statusFilter === "all" || campaign.status.toLowerCase() === statusFilter;
-    return matchesQuery && matchesStatus;
-  }), [campaigns, debouncedQuery, statusFilter]);
+  const filteredCampaigns = campaigns;
   const summary = useMemo(() => campaigns.reduce((acc, campaign) => ({ sent: acc.sent + campaign.sent_count, delivered: acc.delivered + campaign.delivered_count, read: acc.read + campaign.read_count, failed: acc.failed + campaign.failed_count }), { sent: 0, delivered: 0, read: 0, failed: 0 }), [campaigns]);
 
   function handleTemplateChange(nextTemplateId: string) {
@@ -288,7 +292,7 @@ export function CampaignsScreen() {
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error || "Could not create campaign.");
       setToast(`${formatNumber(payload.queued)} recipients added to the campaign queue`); setModalOpen(false);
-      setName(""); setTemplateId(""); setMapping([]); setButtonMapping([]); setHeaderMediaFile(null); setHeaderMediaPath(""); setAudienceTag(""); setLargeAudienceConfirmed(false); await load();
+      setName(""); setTemplateId(""); setMapping([]); setButtonMapping([]); setHeaderMediaFile(null); setHeaderMediaPath(""); setAudienceTag(""); setLargeAudienceConfirmed(false); if (campaignPage === 1) await load(); else setCampaignPage(1);
     } catch (err) { setFormError(err instanceof Error ? err.message : "Campaign could not be created."); }
     finally { setSubmitting(false); setMediaUploading(false); }
   }
@@ -347,6 +351,25 @@ export function CampaignsScreen() {
     finally { setCancelling(false); }
   }
 
+  async function deleteCampaign() {
+    if (!selectedCampaign) return;
+    const campaignId = selectedCampaign.id;
+    if (!window.confirm(`Permanently delete “${selectedCampaign.name}”? Its recipient rows and campaign report entry will be removed. Raw message history will remain, but its campaign link will be cleared. This cannot be undone.`)) return;
+    setDeletingCampaign(true);
+    try {
+      const response = await fetch(`/api/campaigns/${campaignId}`, { method: "DELETE" });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error || "Could not delete campaign.");
+      setSelectedCampaign(null);
+      setToast(payload.warning ? `Campaign deleted. ${payload.warning}` : "Campaign deleted.");
+      // If the deleted row was the only item on the last page, move back so
+      // the list does not remain on an empty page after the server count drops.
+      if (campaigns.length === 1 && campaignPage > 1) setCampaignPage((current) => Math.max(1, current - 1));
+      else await load();
+    } catch (err) { setToast(err instanceof Error ? err.message : "Campaign deletion failed."); }
+    finally { setDeletingCampaign(false); }
+  }
+
   const audienceDescription = audienceTag ? `Contacts tagged “${audienceTag}” with active marketing consent` : "All contacts with active marketing consent";
 
   return (
@@ -361,7 +384,7 @@ export function CampaignsScreen() {
       </StatGrid>
       <section className="bd-card">
         <div className="bd-card-header"><div><div className="bd-card-title">All campaigns</div><div className="bd-card-desc">Open a campaign to inspect individual delivery statuses, retry safe failures or cancel remaining queue items.</div></div><Button variant="secondary" size="sm" onClick={() => void load()} disabled={loading}><RefreshCw size={13} /> Refresh</Button></div>
-        <div className="bd-campaign-toolbar"><div className="bd-search-box"><Search /><input aria-label="Search campaigns" placeholder="Search campaign or template" value={query} onChange={(event) => setQuery(event.currentTarget.value)} /></div><SegmentedTabs ariaLabel="Filter campaigns by status" value={statusFilter} onChange={setStatusFilter} options={[{ id: "all", label: "All" }, { id: "queued", label: "Queued" }, { id: "running", label: "Running" }, { id: "completed", label: "Completed" }, { id: "failed", label: "Failed" }, { id: "cancelled", label: "Cancelled" }]} /><span className="bd-campaign-result-count">{filteredCampaigns.length} of {campaigns.length}</span></div>
+        <div className="bd-campaign-toolbar"><div className="bd-search-box"><Search /><input aria-label="Search campaigns" placeholder="Search campaign or template" value={query} onChange={(event) => { setQuery(event.currentTarget.value); setCampaignPage(1); }} /></div><SegmentedTabs ariaLabel="Filter campaigns by status" value={statusFilter} onChange={(value) => { setStatusFilter(value); setCampaignPage(1); }} options={[{ id: "all", label: "All" }, { id: "queued", label: "Queued" }, { id: "running", label: "Running" }, { id: "completed", label: "Completed" }, { id: "failed", label: "Failed" }, { id: "cancelled", label: "Cancelled" }]} /><span className="bd-campaign-result-count">{filteredCampaigns.length} shown · {formatNumber(campaignTotal)} matching</span></div>
         {loading ? <TableSkeleton columns={9} rows={5} /> : filteredCampaigns.length ? <DataTable ariaLabel="Campaigns table" rows={filteredCampaigns} getRowId={(campaign) => campaign.id} columns={[
           { id: "campaign", header: "Campaign", cell: (campaign) => <div className="bd-primary-cell">{campaign.name}<div className="bd-secondary-cell">{campaign.audience?.tag ? `Tag: ${campaign.audience.tag}` : "All opted-in contacts"}</div></div> },
           { id: "template", header: "Template", cell: (campaign) => campaign.template_name },
@@ -370,9 +393,11 @@ export function CampaignsScreen() {
           { id: "delivered", header: "Delivered", cell: (campaign) => formatNumber(campaign.delivered_count) },
           { id: "read", header: "Read", cell: (campaign) => formatNumber(campaign.read_count) },
           { id: "failed", header: "Failed", cell: (campaign) => formatNumber(campaign.failed_count) },
+          { id: "unknown", header: "Outcome unknown", cell: (campaign) => formatNumber(campaign.unknown_count || 0) },
           { id: "created", header: "Created", cell: (campaign) => formatDate(campaign.created_at) },
           { id: "actions", header: "", cell: (campaign) => <Button size="sm" variant="secondary" onClick={() => { setRecipientStatus("all"); void loadDetails(campaign.id); }}><Eye size={13} /> Details</Button> },
-        ]} /> : <EmptyState title={campaigns.length ? "No matching campaigns" : "Nothing has been sent yet"} description={campaigns.length ? "Try another search or status filter." : "Sync your approved WhatsApp templates and create your first campaign. Campaigns only include contacts with recorded marketing consent."} action={campaigns.length ? <Button variant="secondary" size="sm" onClick={() => { setQuery(""); setStatusFilter("all"); }}>Clear filters</Button> : <Button size="sm" onClick={openCreate}><Plus size={13} /> Create campaign</Button>} icon={<Send />} />}
+        ]} /> : <EmptyState title={debouncedQuery || statusFilter !== "all" ? "No matching campaigns" : "Nothing has been sent yet"} description={debouncedQuery || statusFilter !== "all" ? "Try another search or status filter." : "Sync your approved WhatsApp templates and create your first campaign. Campaigns only include contacts with recorded marketing consent."} action={debouncedQuery || statusFilter !== "all" ? <Button variant="secondary" size="sm" onClick={() => { setQuery(""); setStatusFilter("all"); setCampaignPage(1); }}>Clear filters</Button> : <Button size="sm" onClick={openCreate}><Plus size={13} /> Create campaign</Button>} icon={<Send />} />}
+        {!loading && campaignTotal > CAMPAIGN_PAGE_SIZE && <div className="bd-pagination"><span>Page {campaignPage} of {campaignTotalPages}</span><div><Button size="sm" variant="secondary" disabled={campaignPage <= 1} onClick={() => setCampaignPage((current) => Math.max(1, current - 1))}><ChevronLeft size={14} /> Previous</Button><Button size="sm" variant="secondary" disabled={campaignPage >= campaignTotalPages} onClick={() => setCampaignPage((current) => Math.min(campaignTotalPages, current + 1))}>Next <ChevronRight size={14} /></Button></div></div>}
       </section>
       <div className="bd-notice" style={{ marginTop: 14 }}><strong>Sending:</strong> Campaigns stay queued until the background sender is available. Before each send, the worker checks that the contact still has active marketing consent.</div>
 
@@ -394,14 +419,14 @@ export function CampaignsScreen() {
         {selectedTemplate && variableCount > 0 && <div className="bd-field"><span className="bd-field-label">Template variable mapping</span><span className="bd-field-hint">Map each numbered body variable to a field from your contact record.</span>{mapping.map((value, index) => <label className="bd-field" key={index}><span className="bd-field-hint">Placeholder {`{{${index + 1}}}`}</span><Input className="bd-w-full" value={value} onChange={(nextValue) => setMapping((current) => current.map((item, itemIndex) => itemIndex === index ? nextValue : item))} placeholder={index === 0 ? "name" : "custom_fields.city"} /></label>)}</div>}
         {selectedTemplate && dynamicButtons.length > 0 && <div className="bd-field"><span className="bd-field-label">CTA button variable mapping</span><span className="bd-field-hint">Meta buttons with a dynamic URL suffix need one contact field per button. Store only the suffix value in the contact field, not the full URL; Meta keeps the approved URL prefix and button text.</span>{dynamicButtons.map((button) => { const current = buttonMapping.find((item) => item.buttonIndex === button.buttonIndex); return <label className="bd-field" key={button.buttonIndex}><span className="bd-field-hint">{button.text} · {button.placeholder}</span><Input className="bd-w-full" value={current?.field || ""} onChange={(nextValue) => setButtonMapping((items) => items.map((item) => item.buttonIndex === button.buttonIndex ? { ...item, field: nextValue } : item))} placeholder="custom_fields.cta_url_1" /></label>; })}</div>}
         <div className="bd-audience-preview"><div className="bd-audience-preview-head"><div><div className="bd-card-title">Audience preview</div><div className="bd-card-desc">{audienceDescription}</div></div><strong>{audienceLoading ? "…" : formatNumber(audienceCount)}</strong></div>{audienceSample && <div className="bd-field-hint">Example recipient: <strong>{audienceSample.name || "Unknown contact"}</strong> · {audienceSample.phone}</div>}{audienceCount >= 100 && <div className="bd-warning-inline">This campaign will queue {formatNumber(audienceCount)} messages. Check the segment, consent and template before proceeding.</div>}{audienceCount >= 100 && <Checkbox isSelected={largeAudienceConfirmed} onChange={setLargeAudienceConfirmed} size="sm">I have reviewed this audience and confirm that these contacts may receive this message.</Checkbox>}{audienceCount === 0 && !audienceLoading && <div className="bd-field-hint">No eligible contacts are currently in this segment.</div>}</div>
-        {selectedTemplate && <div className="bd-template-preview-inline"><div className="bd-template-preview-label"><FileText size={14} /> Meta template preview · example values</div><MetaTemplatePreview components={selectedTemplate.components || []} bodyText={preview} headerMediaPreviewUrl={headerMediaPreviewUrl} headerMediaFileName={headerMediaFile?.name} /><span className="bd-field-hint">Header, body, footer and CTA buttons are displayed from the synced Meta template. The CTA buttons are already part of that approved template; you do not need to recreate them here. Body values are generated per recipient.</span></div>}
+        {selectedTemplate && <div className="bd-template-preview-inline"><div className="bd-template-preview-label"><FileText size={14} /> Meta template preview · actual audience sample</div><MetaTemplatePreview components={selectedTemplate.components || []} bodyText={preview} headerMediaPreviewUrl={headerMediaPreviewUrl} headerMediaFileName={headerMediaFile?.name} /><span className="bd-field-hint">Header, body, footer and CTA buttons are displayed from the synced Meta template. The CTA buttons are already part of that approved template; you do not need to recreate them here. Body values are generated per recipient.</span></div>}
         {!templates.some((template) => template.status === "APPROVED") && <div className="bd-notice">No approved templates found. <Link href="/templates" style={{ color: "var(--bd-blue)", fontWeight: 650 }}>Sync templates</Link> from Meta first.</div>}
         {formError && <div className="bd-form-error" role="alert">{formError}</div>}
       </Modal>}
 
-      {selectedCampaign && <Modal className="bd-modal-wide" title={selectedCampaign.name} description={`${selectedCampaign.template_name} · ${selectedCampaign.template_language || ""} · Created ${formatDate(selectedCampaign.created_at)}`} onClose={() => setSelectedCampaign(null)} footer={<div className="bd-campaign-detail-footer"><span>{formatNumber(recipientTotal)} matching recipients</span><div><Button variant="secondary" onClick={() => void exportRecipients()} disabled={exportingRecipients}><FileText size={13} /> {exportingRecipients ? "Exporting…" : "Export report"}</Button>{["queued", "running"].includes(selectedCampaign.status) && <Button variant="secondary" onClick={() => void cancelCampaign()} disabled={cancelling}><PauseCircle size={13} /> {cancelling ? "Cancelling…" : "Cancel remaining"}</Button>}{selectedCampaign.failed_count > 0 && ["completed", "failed", "running", "queued"].includes(selectedCampaign.status) && <Button onClick={() => void retryFailed()} disabled={retrying}><RefreshCw size={13} /> {retrying ? "Re-queueing…" : "Retry safe failures"}</Button>}</div></div>}>
-        <div className="bd-campaign-detail-stats"><div><span>Recipients</span><strong>{formatNumber(selectedCampaign.total_recipients)}</strong></div><div><span>Queued</span><strong>{formatNumber(queueCounts.queued)}</strong></div><div><span>Processing</span><strong>{formatNumber(queueCounts.processing)}</strong></div><div><span>Sent</span><strong>{formatNumber(selectedCampaign.sent_count)}</strong></div><div><span>Delivered</span><strong>{formatNumber(selectedCampaign.delivered_count)}</strong></div><div><span>Read</span><strong>{formatNumber(selectedCampaign.read_count)}</strong></div><div><span>Failed</span><strong>{formatNumber(selectedCampaign.failed_count)}</strong></div><div><span>Cancelled</span><strong>{formatNumber(queueCounts.cancelled)}</strong></div></div>
-        <div className="bd-campaign-detail-toolbar"><label><span className="bd-field-label">Recipient status</span><Select selectedKey={recipientStatus} onSelectionChange={(value) => { const next = value || "all"; setRecipientStatus(next); void loadDetails(selectedCampaign.id, 1, next); }}><SelectItem id="all">All statuses</SelectItem>{["queued", "processing", "sent", "delivered", "read", "failed", "cancelled"].map((status) => <SelectItem id={status} key={status}>{status.replaceAll("_", " ")}</SelectItem>)}</Select></label><Button size="sm" variant="secondary" onClick={() => void loadDetails(selectedCampaign.id, recipientPage, recipientStatus)} disabled={detailsLoading}><RefreshCw size={13} /> Refresh</Button></div>
+      {selectedCampaign && <Modal className="bd-modal-wide" title={selectedCampaign.name} description={`${selectedCampaign.template_name} · ${selectedCampaign.template_language || ""} · Created ${formatDate(selectedCampaign.created_at)}`} onClose={() => !deletingCampaign && setSelectedCampaign(null)} footer={<div className="bd-campaign-detail-footer"><span>{formatNumber(recipientTotal)} matching recipients</span><div><Button variant="secondary" onClick={() => void exportRecipients()} disabled={exportingRecipients}><FileText size={13} /> {exportingRecipients ? "Exporting…" : "Export report"}</Button>{["queued", "running"].includes(selectedCampaign.status) && <Button variant="secondary" onClick={() => void cancelCampaign()} disabled={cancelling}><PauseCircle size={13} /> {cancelling ? "Cancelling…" : "Cancel remaining"}</Button>}{selectedCampaign.failed_count > 0 && ["completed", "failed", "running", "queued"].includes(selectedCampaign.status) && <Button onClick={() => void retryFailed()} disabled={retrying}><RefreshCw size={13} /> {retrying ? "Re-queueing…" : "Retry safe failures"}</Button>}{!["queued", "running"].includes(selectedCampaign.status) && queueCounts.queued === 0 && queueCounts.processing === 0 && <Button className="bd-btn-danger" onClick={() => void deleteCampaign()} disabled={deletingCampaign || detailsLoading}><Trash2 size={13} /> {deletingCampaign ? "Deleting…" : "Delete campaign"}</Button>}</div></div>}>
+        <div className="bd-campaign-detail-stats"><div><span>Recipients</span><strong>{formatNumber(selectedCampaign.total_recipients)}</strong></div><div><span>Queued</span><strong>{formatNumber(queueCounts.queued)}</strong></div><div><span>Processing</span><strong>{formatNumber(queueCounts.processing)}</strong></div><div><span>Sent</span><strong>{formatNumber(selectedCampaign.sent_count)}</strong></div><div><span>Delivered</span><strong>{formatNumber(selectedCampaign.delivered_count)}</strong></div><div><span>Read</span><strong>{formatNumber(selectedCampaign.read_count)}</strong></div><div><span>Failed</span><strong>{formatNumber(selectedCampaign.failed_count)}</strong></div><div><span>Outcome unknown</span><strong>{formatNumber(selectedCampaign.unknown_count || 0)}</strong></div><div><span>Cancelled</span><strong>{formatNumber(queueCounts.cancelled)}</strong></div></div>
+        <div className="bd-campaign-detail-toolbar"><label><span className="bd-field-label">Recipient status</span><Select selectedKey={recipientStatus} onSelectionChange={(value) => { const next = value || "all"; setRecipientStatus(next); void loadDetails(selectedCampaign.id, 1, next); }}><SelectItem id="all">All statuses</SelectItem>{["queued", "processing", "sent", "delivered", "read", "failed", "unknown", "cancelled"].map((status) => <SelectItem id={status} key={status}>{status.replaceAll("_", " ")}</SelectItem>)}</Select></label><Button size="sm" variant="secondary" onClick={() => void loadDetails(selectedCampaign.id, recipientPage, recipientStatus)} disabled={detailsLoading}><RefreshCw size={13} /> Refresh</Button></div>
         {detailsLoading ? <TableSkeleton columns={5} rows={4} /> : recipients.length ? <DataTable ariaLabel="Campaign recipient statuses" rows={recipients} getRowId={(recipient) => recipient.id} columns={[
           { id: "recipient", header: "Recipient", cell: (recipient) => <div className="bd-primary-cell">{recipient.name}<div className="bd-secondary-cell">{recipient.phone}</div></div> },
           { id: "status", header: "Status", cell: (recipient) => <StatusBadge status={recipient.status} /> },
@@ -410,7 +435,8 @@ export function CampaignsScreen() {
           { id: "error", header: "Issue", cell: (recipient) => recipient.error_message ? <span className="bd-recipient-error" title={recipient.error_message}>{recipient.error_message}</span> : <span className="bd-secondary-cell">—</span> },
         ]} /> : <EmptyState compact title="No recipients in this view" description="Try another status filter or refresh the campaign." />}
         <div className="bd-pagination"><span>Page {recipientPage} of {recipientPages}</span><div><Button size="sm" variant="secondary" disabled={recipientPage <= 1 || detailsLoading} onClick={() => void loadDetails(selectedCampaign.id, recipientPage - 1, recipientStatus)}><ChevronLeft size={14} /> Previous</Button><Button size="sm" variant="secondary" disabled={recipientPage >= recipientPages || detailsLoading} onClick={() => void loadDetails(selectedCampaign.id, recipientPage + 1, recipientStatus)}>Next <ChevronRight size={14} /></Button></div></div>
-        {selectedCampaign.failed_count > 0 && <div className="bd-notice">Retry only re-queues recipients whose send was marked failed and has no WhatsApp message ID. Messages already accepted by Meta are never resent.</div>}
+        {selectedCampaign.failed_count > 0 && <div className="bd-notice">Retry only re-queues recipients whose send was explicitly rejected and has no WhatsApp message ID. Messages already accepted by Meta are never resent.</div>}
+        {(selectedCampaign.unknown_count || 0) > 0 && <div className="bd-notice">{formatNumber(selectedCampaign.unknown_count)} send outcome(s) could not be confirmed after a connection/API error. They are not automatically retried because Meta may have accepted them. Check WhatsApp Manager before contacting these recipients again.</div>}
         {selectedCampaign.status === "cancelled" && <div className="bd-notice">This campaign is cancelled. Messages already in an external send request may still complete.</div>}
       </Modal>}
       {toast && <Toast message={toast} onClose={() => setToast("")} />}

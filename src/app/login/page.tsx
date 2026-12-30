@@ -21,8 +21,13 @@ export default function LoginPage() {
     setLoading(true);
     setError("");
     try {
-      const { error: authError } = await createClient().auth.signInWithPassword({ email, password });
+      const supabase = createClient();
+      const { data, error: authError } = await supabase.auth.signInWithPassword({ email, password });
       if (authError) throw authError;
+      if (data.user?.app_metadata?.role !== "admin") {
+        await supabase.auth.signOut();
+        throw new Error("Your account is signed in but does not have the admin role. Ask the workspace owner to grant app_metadata.role = admin in Supabase.");
+      }
       router.replace("/dashboard");
       router.refresh();
     } catch (err) {
@@ -76,9 +81,8 @@ export default function LoginPage() {
         </div>
         <div className="bd-aside-cards">
           <div className="bd-aside-card is-wide">
-            <strong>Message activity</strong>
-            <span>Outbound volume across the last seven days</span>
-            <div className="bd-aside-bars"><i /><i /><i /><i /><i /><i /><i /></div>
+            <strong>Live message activity</strong>
+            <span>Actual outbound activity and delivery updates appear here after WhatsApp is connected.</span>
           </div>
           <div className="bd-aside-card">
             <div className="bd-aside-icon"><ShieldCheck /></div>

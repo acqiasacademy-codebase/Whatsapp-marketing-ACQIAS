@@ -3,12 +3,14 @@ const graphVersion = process.env.WHATSAPP_GRAPH_API_VERSION || "v27.0";
 export class WhatsAppApiError extends Error {
   code?: number;
   errorData?: unknown;
+  httpStatus?: number;
 
-  constructor(message: string, code?: number, errorData?: unknown) {
+  constructor(message: string, code?: number, errorData?: unknown, httpStatus?: number) {
     super(message);
     this.name = "WhatsAppApiError";
     this.code = code;
     this.errorData = errorData;
+    this.httpStatus = httpStatus;
   }
 }
 
@@ -40,6 +42,7 @@ export async function graphRequest<T>(path: string, init: RequestInit = {}): Pro
       error?.error_user_msg || error?.message || `WhatsApp API request failed (${response.status}).`,
       error?.code,
       payload,
+      response.status,
     );
   }
   return payload as T;
@@ -105,6 +108,7 @@ export async function uploadWhatsAppMedia(input: {
       error?.error_user_msg || error?.message || `WhatsApp media upload failed (${response.status}).`,
       error?.code,
       payload,
+      response.status,
     );
   }
   if (typeof payload?.id !== "string" || !payload.id) {

@@ -22,6 +22,7 @@ function positiveInteger(value: string | undefined, fallback: number, maximum = 
 const pollInterval = positiveInteger(process.env.WORKER_POLL_INTERVAL_MS, 2500, 60000);
 const batchSize = positiveInteger(process.env.WORKER_BATCH_SIZE, 5, 25);
 let stopping = false;
+let lastManualSendRecoveryAt = 0;
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -42,6 +43,36 @@ async function ensureConversation(contactId: string, preview: string) {
 function isRetryable(error: unknown) {
   if (error instanceof WhatsAppApiError) return [4, 17, 80007, 130429].includes(error.code || 0);
   return false;
+}
+
+async function reconcileEarlyStatus(wamid: string, recipientId: string) {
+  // A status webhook can arrive in the short interval between Meta accepting
+  // a send and the worker inserting its local message row. Webhook events are
+  // stored first; replay them after the row exists so dashboard/history status
+  // cannot remain stuck at "sent" while the recipient row says "read".
+  const { data: events, error: eventError } = await db.from("message_events")
+    .select("status,payload,received_at")
+    .eq("wamid", wamid)
+    .order("received_at", { ascending: true })
+    .limit(20);
+  if (eventError) throw eventError;
+  if (!events?.length) return;
+
+  for (const event of events) {
+    const eventStatus = String(event.status || "");
+    if (!["sent", "delivered", "read", "failed"].includes(eventStatus)) continue;
+    const eventPayload = (event.payload || {}) as { timestamp?: string; errors?: Array<{ message?: string; title?: string; code?: number }> };
+    const epoch = Number(eventPayload.timestamp);
+    const eventAt = Number.isFinite(epoch) && epoch > 0 ? new Date(epoch * 1000).toISOString() : event.received_at;
+    const errorMessage = eventPayload.errors?.map((item) => item.message || item.title || `Meta error ${item.code || ""}`).join("; ") || null;
+    const { error: applyError } = await db.rpc("apply_whatsapp_status", {
+      p_wamid: wamid,
+      p_status: eventStatus,
+      p_event_at: eventAt,
+      p_error: errorMessage,
+    });
+    if (applyError) throw applyError;
+  }
 }
 
 async function resolveCampaignHeaderMedia(
@@ -87,6 +118,8 @@ async function processRecipient(recipient: Record<string, unknown>) {
   // Once Meta returns a WAMID, the message has been accepted. Never mark it
   // failed or retry it just because later local persistence needs recovery.
   let acceptedMessage: { wamid: string; sentAt: string } | null = null;
+  let sendRequestInFlight = false;
+  let sendOutcomeUncertain = false;
   try {
     if (!recipient.contact_id) {
       await db.from("campaign_recipients").update({ status: "cancelled", processing_started_at: null, retry_after: null, error_message: "Contact was deleted before this message could be sent." }).eq("id", recipientId);
@@ -152,6 +185,7 @@ async function processRecipient(recipient: Record<string, unknown>) {
       : null;
     const headerMedia = mediaFormat ? await resolveCampaignHeaderMedia(campaign, mediaFormat) : undefined;
 
+    sendRequestInFlight = true;
     const result = await sendTemplateMessage({
       to: String(contact.phone),
       templateName: String(campaign.template_name),
@@ -160,8 +194,12 @@ async function processRecipient(recipient: Record<string, unknown>) {
       buttonParameters,
       headerMedia,
     });
+    sendRequestInFlight = false;
     const wamid = result.messages?.[0]?.id;
-    if (!wamid) throw new Error("Meta accepted the request without returning a message ID.");
+    if (!wamid) {
+      sendOutcomeUncertain = true;
+      throw new Error("Meta returned success without a WhatsApp message ID. Delivery outcome cannot be confirmed; this recipient will not be retried automatically.");
+    }
 
     const now = new Date().toISOString();
     const preview = `[Template] ${campaign.template_name}`;
@@ -192,6 +230,14 @@ async function processRecipient(recipient: Record<string, unknown>) {
       // correlation. Keep the actual Meta send marked as sent, and log the
       // missing conversation history for later repair.
       console.error(`[sent-with-history-warning] wamid=${wamid}:`, messageError);
+    } else {
+      try {
+        await reconcileEarlyStatus(wamid, recipientId);
+      } catch (reconcileError) {
+        // Do not mark an externally accepted message as failed because the
+        // optional local webhook-reconciliation pass encountered a DB error.
+        console.error(`[early-status-reconciliation-warning] wamid=${wamid}:`, reconcileError);
+      }
     }
     const { error: statsError } = await db.rpc("refresh_campaign_stats", { p_campaign_id: campaignId });
     if (statsError) console.error(`[stats-refresh-warning] campaign=${campaignId}:`, statsError);
@@ -200,37 +246,76 @@ async function processRecipient(recipient: Record<string, unknown>) {
     if (acceptedMessage) {
       // Meta already accepted the message. Recover the recipient status rather
       // than retrying the external send and risking a duplicate to the customer.
-      const { error: recoveryError } = await db.from("campaign_recipients").update({
-        status: "sent",
-        wamid: acceptedMessage.wamid,
-        sent_at: acceptedMessage.sentAt,
-        processing_started_at: null,
-        error_message: null,
-      }).eq("id", recipientId);
-      if (recoveryError) console.error(`[accepted-message-recovery-failed] recipient=${recipientId} wamid=${acceptedMessage.wamid}:`, recoveryError);
+      const { data: currentRecipient, error: currentRecipientError } = await db.from("campaign_recipients")
+        .select("status,wamid").eq("id", recipientId).maybeSingle();
+      if (currentRecipientError) console.error(`[accepted-message-state-lookup-failed] recipient=${recipientId}:`, currentRecipientError);
+      const statusAlreadyAdvanced = currentRecipient && currentRecipient.wamid === acceptedMessage.wamid
+        && ["sent", "delivered", "read", "failed"].includes(currentRecipient.status);
+      if (!statusAlreadyAdvanced) {
+        const { error: recoveryError } = await db.from("campaign_recipients").update({
+          status: "sent",
+          wamid: acceptedMessage.wamid,
+          sent_at: acceptedMessage.sentAt,
+          processing_started_at: null,
+          error_message: null,
+        }).eq("id", recipientId);
+        if (recoveryError) console.error(`[accepted-message-recovery-failed] recipient=${recipientId} wamid=${acceptedMessage.wamid}:`, recoveryError);
+      }
+      try {
+        await reconcileEarlyStatus(acceptedMessage.wamid, recipientId);
+      } catch (reconcileError) {
+        console.error(`[accepted-message-reconciliation-warning] recipient=${recipientId} wamid=${acceptedMessage.wamid}:`, reconcileError);
+      }
       const { error: statsError } = await db.rpc("refresh_campaign_stats", { p_campaign_id: campaignId });
       if (statsError) console.error(`[accepted-message-stats-warning] campaign=${campaignId}:`, statsError);
       console.error(`[accepted-but-followup-failed] recipient=${recipientId} wamid=${acceptedMessage.wamid}; not retrying to avoid duplicate send:`, error);
       return;
     }
-    const attempts = Number(recipient.attempt_count || 1);
-    if (isRetryable(error) && attempts < 3) {
-      const retryAt = new Date(Date.now() + attempts * 8000).toISOString();
-      await db.from("campaign_recipients").update({ status: "queued", processing_started_at: null, retry_after: retryAt, error_message: `${error instanceof Error ? error.message : "Temporary API error"} — retry scheduled ${retryAt}` }).eq("id", recipientId);
-      console.warn(`[retry] campaign=${campaignId} recipient=${recipientId} attempt=${attempts}:`, error);
+    const ambiguousProviderOutcome = sendOutcomeUncertain || (
+      sendRequestInFlight && (!(error instanceof WhatsAppApiError) || (error.httpStatus || 0) >= 500)
+    );
+    if (ambiguousProviderOutcome) {
+      const message = `${error instanceof Error ? error.message : "The connection ended before Meta confirmed the send."} — outcome unknown; verify in WhatsApp Manager before contacting this recipient again.`;
+      const { error: unknownError } = await db.from("campaign_recipients").update({
+        status: "unknown",
+        processing_started_at: null,
+        retry_after: null,
+        error_message: message,
+      }).eq("id", recipientId);
+      if (unknownError) console.error(`[unknown-outcome-save-failed] recipient=${recipientId}:`, unknownError);
+      else console.warn(`[unknown-outcome] campaign=${campaignId} recipient=${recipientId}: ${message}`);
     } else {
-      const message = error instanceof Error ? error.message : "Unknown sending error.";
-      await db.from("campaign_recipients").update({ status: "failed", processing_started_at: null, retry_after: null, error_message: message, failed_at: new Date().toISOString() }).eq("id", recipientId);
-      console.error(`[failed] campaign=${campaignId} recipient=${recipientId}: ${message}`);
+      const attempts = Number(recipient.attempt_count || 1);
+      if (isRetryable(error) && attempts < 3) {
+        const retryAt = new Date(Date.now() + attempts * 8000).toISOString();
+        await db.from("campaign_recipients").update({ status: "queued", processing_started_at: null, retry_after: retryAt, error_message: `${error instanceof Error ? error.message : "Temporary API error"} — retry scheduled ${retryAt}` }).eq("id", recipientId);
+        console.warn(`[retry] campaign=${campaignId} recipient=${recipientId} attempt=${attempts}:`, error);
+      } else {
+        const message = error instanceof Error ? error.message : "Unknown sending error.";
+        await db.from("campaign_recipients").update({ status: "failed", processing_started_at: null, retry_after: null, error_message: message, failed_at: new Date().toISOString() }).eq("id", recipientId);
+        console.error(`[failed] campaign=${campaignId} recipient=${recipientId}: ${message}`);
+      }
     }
     await db.rpc("refresh_campaign_stats", { p_campaign_id: campaignId });
   }
+}
+
+async function recoverStaleManualSends() {
+  if (Date.now() - lastManualSendRecoveryAt < 60_000) return;
+  lastManualSendRecoveryAt = Date.now();
+  const staleBefore = new Date(Date.now() - 30 * 60 * 1000).toISOString();
+  const { error } = await db.from("messages").update({
+    status: "unknown",
+    error_message: "The sender stopped while this message was in progress. Verify WhatsApp Manager before attempting another send.",
+  }).eq("direction", "outbound").eq("status", "sending").is("wamid", null).lt("created_at", staleBefore);
+  if (error) console.error("Could not recover stale manual WhatsApp sends:", error);
 }
 
 async function main() {
   console.info(`Broadcast Desk worker started · batch=${batchSize} · poll=${pollInterval}ms`);
   while (!stopping) {
     try {
+      await recoverStaleManualSends();
       const { data, error } = await db.rpc("claim_campaign_recipients", { p_limit: batchSize });
       if (error) throw error;
       const recipients = (data || []) as Array<Record<string, unknown>>;

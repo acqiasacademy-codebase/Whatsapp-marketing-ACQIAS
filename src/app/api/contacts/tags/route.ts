@@ -8,6 +8,13 @@ export async function GET() {
   try {
     const auth = await getAuthedAdmin();
     if (!auth) return jsonError("Unauthorized", 401);
+    const { data: tagData, error: tagRpcError } = await auth.db.rpc("get_contact_tags");
+    if (!tagRpcError && Array.isArray(tagData)) {
+      return NextResponse.json({ tags: tagData.filter((value): value is string => typeof value === "string" && Boolean(value.trim())) });
+    }
+    if (tagRpcError && !["42883", "PGRST202"].includes((tagRpcError as { code?: string }).code || "")) throw tagRpcError;
+
+    // Compatibility path for installations that have not applied migration 009.
     const tags = new Map<string, string>();
     const pageSize = 1000;
     let offset = 0;

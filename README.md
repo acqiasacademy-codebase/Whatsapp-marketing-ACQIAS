@@ -1,6 +1,6 @@
 # Broadcast Desk
 
-**Release: 1.5.1 — restrained UI refinement**
+**Release: 2.0.0 — integration, access-control and data-integrity audit**
 
 ## Interface update (v2.0 — soft-card UI)
 
@@ -17,7 +17,7 @@ npm run build
 npm run dev
 ```
 
-Keep your existing `.env` / `.env.local` file and Supabase database. Apply `supabase/migrations/002_worker_recovery.sql` after `001_initial_schema.sql` on an existing Supabase project. Run `npm run worker` in a separate terminal or as a persistent worker service.
+Keep your existing `.env` / `.env.local` file and Supabase project. Apply all SQL migrations in `supabase/migrations` in numeric order (`001` through `010`) before deploying this release. Migration `010` is required for admin-only data access, safe send-outcome tracking and the dashboard aggregate. Mark the intended Supabase Auth user with `raw_app_meta_data.role = "admin"` as described in section 3. Run `npm run worker` in a separate terminal or as a persistent worker service.
 
 A private, single-company WhatsApp Marketing Manager. It is intentionally **not** a multi-tenant SaaS product. It is designed for one business, one WhatsApp Business Account and one connected phone number.
 
@@ -90,11 +90,20 @@ Open `.env.local` and fill in the values described below. Never commit this file
 3. Copy the Project URL into `NEXT_PUBLIC_SUPABASE_URL`.
 4. Copy the publishable key into `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`.
 5. Copy the server-side service-role/secret key into `SUPABASE_SERVICE_ROLE_KEY`. This key must never be exposed to the browser.
-6. Open **SQL Editor** and run `supabase/migrations/001_initial_schema.sql`, followed by the unapplied migrations in order: `002_worker_recovery.sql`, `003_service_role_table_privileges.sql`, `004_campaign_media_headers.sql`, `005_contact_deletion_and_history.sql` and `006_campaign_button_variables.sql`. Do not rerun migration 001 on an existing database.
+6. Open **SQL Editor** and run `supabase/migrations/001_initial_schema.sql`, followed by each unapplied migration in order: `002_worker_recovery.sql` through `010_admin_access_and_data_integrity.sql`. Migration 010 removes broad authenticated read policies, restricts storage uploads to admin claims, deduplicates webhook status events, makes inbox unread counters atomic and installs the authoritative dashboard send ledger. Do not rerun migration 001 on an existing database.
 7. Open **Authentication → Users** and create one administrator user with email and password. Public sign-up is not implemented in this app.
-8. In Supabase Auth URL Configuration, add your local URL (for example `http://localhost:3000`) and your production URL to the allowed redirect/site URL configuration.
+8. Set the intended user's server-controlled `app_metadata.role` to `admin` using the Supabase SQL Editor (replace the email):
 
-The API routes first verify the signed-in Supabase user, then use the server-only service key for database operations. The included RLS policies are a backstop for authenticated reads; do not expose the service-role key.
+   ```sql
+   UPDATE auth.users
+   SET raw_app_meta_data = COALESCE(raw_app_meta_data, '{}'::jsonb) || '{"role":"admin"}'::jsonb
+   WHERE email = 'admin@example.com';
+   ```
+
+   Do not use `user_metadata` for this role; users can edit their own user metadata. Sign out and sign in again after changing the role.
+9. In Supabase Auth URL Configuration, add your local URL (for example `http://localhost:3000`) and your production URL to the allowed redirect/site URL configuration.
+
+The API routes verify that the signed-in user has the server-controlled `app_metadata.role = admin` claim, then use the server-only service key for database operations. The service-role key must never be exposed to the browser.
 
 ## 4. Configure Meta / WhatsApp Cloud API
 
@@ -139,7 +148,7 @@ Campaign sending supports Meta-approved templates with:
 
 - A text body and positional/numeric body placeholders such as `{{1}}`, `{{2}}`
 - Synced header, body, footer and CTA button structure from Meta
-- Image, video and document media headers (supply the actual public HTTPS asset URL when creating the campaign)
+- Image, video and document media headers (files are uploaded to a private Supabase Storage bucket, then uploaded to Meta by the worker)
 - Static CTA buttons included by the approved Meta template
 - Dynamic URL CTA buttons with one numbered placeholder, mapped to a per-contact field
 
@@ -208,18 +217,26 @@ This is a real WhatsApp send, not a sandbox preview. The test tool only lists co
 6. Queue the campaign. The worker sends the template once per eligible contact.
 7. Meta sends webhook notifications. The app updates the per-recipient message state and campaign totals.
 
-Current implementation uses all active opted-in contacts as the audience. It does not yet support tag-specific audiences, scheduling, pause/resume, media uploads or recipient-level retry controls.
+Current implementation supports all active opted-in contacts or a selected contact tag as the audience. Campaigns can be cancelled, safely retry eligible failures and deleted after they are no longer queued or processing. Scheduling and pause/resume are not implemented.
 
-## 9. Inbox rules
+## 9. Reporting and list behavior
+
+- Contacts and campaigns use server-side pagination and search, so older records are not hidden behind a fixed first-page result set.
+- The dashboard uses `get_dashboard_overview_v2()` from migration 010 to load all-time totals and the last-seven-days chart in one request. The outbound count ledger includes campaign recipient sends and standalone inbox/template sends. Ambiguous send outcomes are kept separate from accepted, delivered, read and failed messages.
+- The Reports page uses `get_campaign_report()` to aggregate all campaigns while returning the latest 250 campaigns in its table and CSV export. Campaign rows display an `unknown` outcome count where Meta's acceptance could not be confirmed.
+- Campaign deletion preserves message history and analytics rows by clearing their campaign/recipient foreign-key references; campaign recipient rows are removed. Active or still-processing campaigns cannot be deleted.
+
+## 10. Inbox rules
 
 - Incoming WhatsApp messages create/update a contact, conversation and message record.
-- The inbox displays text content and a descriptive placeholder for received media messages (it does not yet download or preview media files).
+- The inbox displays text messages and a descriptive placeholder for received media messages. Incoming media is not yet downloaded or previewed, and the manual composer currently sends text only.
 - Manual text replies are allowed only when the most recent inbound message is within the 24-hour customer service window. The latest inbound timestamp is fetched separately from the 300-message display history so older long conversations are checked correctly.
-- If Meta accepts a manual reply but Supabase cannot save its history row, the app marks it as accepted, keeps it locally in the open inbox and warns you not to resend it.
-- Outside that window, use an approved template campaign to initiate contact.
+- Manual text and template replies are written to the `messages` table as `sending` before the Cloud API request. Confirmed Meta acceptance updates the existing row and reconciles any delivery/read webhook that arrived early. A definite Meta 4xx rejection is marked `failed`; network failures, Meta 5xx responses, missing IDs or interrupted persistence are marked `unknown` and must not be blindly retried. This avoids losing the local conversation record and reduces duplicate-send risk, but no external API can provide exactly-once delivery when the provider response is ambiguous.
+- Outside that window, use an approved template to initiate contact. This is required by the WhatsApp Business Platform and is not an app-side restriction that can be safely bypassed.
 - The app does not include chatbot flows or automatic AI replies; customer messaging is operator-driven.
+- The inbox currently supports text messages and approved text-header templates. It does not yet download/preview inbound media, send attachments, provide voice/video calling, or paginate all message history beyond the latest 300 messages per conversation and latest 200 conversations in the inbox list.
 
-## 10. Production deployment (Cloudflare)
+## 11. Production deployment (Cloudflare)
 
 The web app deploys to **Cloudflare Workers** using the [OpenNext Cloudflare adapter](https://opennext.js.org/cloudflare) (`@opennextjs/cloudflare`). Cloudflare's current Next.js path is Workers with static assets; Cloudflare Pages is not used for server-rendered Next.js apps, and the Git-connected dashboard flow is Workers Builds. The arrangement is:
 
@@ -261,7 +278,7 @@ Set the same Supabase and WhatsApp server-side values in the worker's own enviro
 
 After deploying, update the Meta webhook callback to `https://YOUR_DOMAIN/api/webhooks/whatsapp`, verify it, and subscribe to `messages`. Test with a small internal opted-in list and a template before sending to a larger audience.
 
-## 11. Important operational notes
+## 12. Important operational notes
 
 - WhatsApp pricing, template categories, messaging limits, token rules and Graph API versions are controlled by Meta and may change. Check Meta's current documentation before launch.
 - Delivery status is event-driven and may not be immediate. “Sent” means accepted by the API; it is not equivalent to delivered.
@@ -269,7 +286,7 @@ After deploying, update the Meta webhook callback to `https://YOUR_DOMAIN/api/we
 - The campaign page shows aggregated counts. Per-recipient statuses and error details are stored in `campaign_recipients` and `messages` in Supabase.
 - Treat the Meta token, Meta App Secret and Supabase service key as production secrets. Rotate them if exposed.
 
-## Troubleshooting
+## 13. Troubleshooting
 
 **Turbopack warns that it found a lockfile in the parent Windows user folder**  
 This project sets `turbopack.root` to its own working directory in `next.config.ts`. Make sure you run `npm run dev` from the extracted project folder (the same folder that contains `package.json`). If the warning appears after replacing the config, stop and restart the dev server.
@@ -314,11 +331,11 @@ This package is an implementation starter for a real Meta Cloud API integration.
 
 Campaigns with Meta-approved IMAGE, VIDEO or DOCUMENT headers support file selection directly in the campaign composer. The selected asset is uploaded to the private Supabase Storage bucket `campaign-media`; the campaign stores its object path and the background worker uploads the file to the WhatsApp Cloud API `/media` endpoint before sending. Meta media IDs are cached on the campaign and refreshed before they expire, while the original file remains in Supabase for future retries.
 
-Apply migrations `004_campaign_media_headers.sql`, `005_contact_deletion_and_history.sql`, `006_campaign_button_variables.sql` and `007_supabase_campaign_media_uploads.sql` in order if they have not already been applied. If migrations 004–006 are already applied in your project, run only `007_supabase_campaign_media_uploads.sql`. Migration 007 creates/configures the private `campaign-media` bucket and adds media path, file metadata and Meta media-ID cache columns. No public bucket, public media URL or external object-storage provider is required.
+Apply migrations `004_campaign_media_headers.sql`, `005_contact_deletion_and_history.sql`, `006_campaign_button_variables.sql`, `007_supabase_campaign_media_uploads.sql`, `008_campaign_media_storage_rls.sql`, `009_reporting_and_performance.sql` and `010_admin_access_and_data_integrity.sql` in order if they have not already been applied. If migrations 004–006 are already applied in your project, run only `007_supabase_campaign_media_uploads.sql`. Migration 007 creates/configures the private `campaign-media` bucket and adds media path, file metadata and Meta media-ID cache columns. No public bucket, public media URL or external object-storage provider is required.
 
 Supported campaign uploads: JPG/PNG images (5 MB maximum), MP4 video (16 MB maximum), and PDF documents (100 MB maximum). The Supabase project's global Storage upload limit must also permit the selected file size. The worker requires the existing `NEXT_PUBLIC_SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `WHATSAPP_ACCESS_TOKEN` and `WHATSAPP_PHONE_NUMBER_ID` environment variables.
 
 
 ### Campaign media storage permissions
 
-Apply `supabase/migrations/008_campaign_media_storage_rls.sql` after migration 007. It permits authenticated uploads only into the signed-in user's UUID folder in the private `campaign-media` bucket. The browser sends its Supabase session JWT for TUS uploads; anonymous uploads remain disabled.
+Apply `supabase/migrations/008_campaign_media_storage_rls.sql` and then `010_admin_access_and_data_integrity.sql`. The current storage policy permits uploads only by an account carrying the server-controlled admin role and only into that user's UUID folder in the private `campaign-media` bucket. The browser sends its Supabase session JWT for TUS uploads; anonymous uploads remain disabled.

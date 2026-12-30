@@ -1,7 +1,7 @@
 import { MessageCircle } from "lucide-react";
 import { redirect } from "next/navigation";
 import { AppShell } from "@/components/app-shell";
-import { createClient, isSupabaseConfigured } from "@/lib/supabase/server";
+import { getAuthedAdmin, isSupabaseConfigured } from "@/lib/supabase/server";
 
 export default async function ProtectedLayout({ children }: { children: React.ReactNode }) {
   if (!isSupabaseConfigured()) {
@@ -19,8 +19,7 @@ export default async function ProtectedLayout({ children }: { children: React.Re
       </div>
     );
   }
-  const supabase = await createClient();
-  const { data } = await supabase.auth.getUser();
-  if (!data.user) redirect("/login");
-  return <AppShell email={data.user.email || "Admin"}>{children}</AppShell>;
+  const auth = await getAuthedAdmin();
+  if (!auth) redirect("/login?error=admin_required");
+  return <AppShell email={auth.user.email || "Admin"}>{children}</AppShell>;
 }

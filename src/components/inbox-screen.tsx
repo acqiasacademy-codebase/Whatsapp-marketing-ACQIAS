@@ -51,7 +51,6 @@ export function InboxScreen() {
   const messageAbortRef = useRef<AbortController | null>(null);
   const loadingConversationIdRef = useRef<string | null>(null);
   const loadedMessagesForRef = useRef<string | null>(null);
-  const acceptedLocalMessagesRef = useRef<Record<string, Message[]>>({});
   const selectedIdRef = useRef(selectedId);
 
   useEffect(() => { selectedIdRef.current = selectedId; }, [selectedId]);
@@ -62,11 +61,15 @@ export function InboxScreen() {
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error || "Could not load inbox.");
       setConversations(payload.conversations || []);
-      if (!selectedId && payload.conversations?.length) setSelectedId(payload.conversations[0].id);
+      if (!selectedIdRef.current && payload.conversations?.length) {
+        const firstConversationId = payload.conversations[0].id;
+        selectedIdRef.current = firstConversationId;
+        setSelectedId(firstConversationId);
+      }
       setListError("");
     } catch (err) { setListError(err instanceof Error ? err.message : "Inbox unavailable."); }
     finally { setLoading(false); }
-  }, [selectedId]);
+  }, []);
 
   const loadMessages = useCallback(async (id: string) => {
     if (!id) {
@@ -103,10 +106,7 @@ export function InboxScreen() {
       if (!response.ok) throw new Error(payload.error || "Could not load conversation.");
       if (requestId !== messageRequestRef.current) return;
       const persistedMessages = (payload.messages || []) as Message[];
-      const localAccepted = acceptedLocalMessagesRef.current[id] || [];
-      const mergedMessages = [...persistedMessages, ...localAccepted.filter((local) => !persistedMessages.some((saved) => saved.wamid && saved.wamid === local.wamid))]
-        .sort((left, right) => new Date(left.created_at).getTime() - new Date(right.created_at).getTime());
-      setMessages(mergedMessages);
+      setMessages(persistedMessages);
       setLastInboundAt(payload.conversation?.lastInboundAt || null);
       loadedMessagesForRef.current = id;
       setConversationError("");
@@ -129,27 +129,33 @@ export function InboxScreen() {
       pollingRef.current = true;
       try {
         await loadConversations();
-        if (selectedId) await loadMessages(selectedId);
+        const activeConversationId = selectedIdRef.current;
+        if (activeConversationId) await loadMessages(activeConversationId);
       } finally {
         pollingRef.current = false;
       }
     };
-    const interval = window.setInterval(() => { void poll(); }, 8000);
+    const interval = window.setInterval(() => { void poll(); }, 12000);
     const onVisible = () => { if (document.visibilityState === "visible") void poll(); };
     document.addEventListener("visibilitychange", onVisible);
     return () => { window.clearInterval(interval); document.removeEventListener("visibilitychange", onVisible); };
-  }, [loadConversations, loadMessages, selectedId]);
+  }, [loadConversations, loadMessages]);
   useEffect(() => { if (selectedId) void loadMessages(selectedId); }, [selectedId, loadMessages]);
   useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: "smooth" }); }, [messages.length, selectedId]);
 
   const visibleConversations = conversations.filter((conversation) => `${conversation.contact?.name || ""} ${conversation.contact?.phone || ""} ${conversation.last_message_preview || ""}`.toLowerCase().includes(debouncedSearch.toLowerCase()));
   const selectedConversation = conversations.find((conversation) => conversation.id === selectedId) || null;
+  const contactOptedOut = Boolean(selectedConversation?.contact?.unsubscribed_at);
   const inboundAge = lastInboundAt ? Date.now() - new Date(lastInboundAt).getTime() : Number.POSITIVE_INFINITY;
   const windowOpen = Boolean(lastInboundAt && Number.isFinite(inboundAge) && inboundAge >= 0 && inboundAge <= 24 * 60 * 60 * 1000);
 
   async function sendMessage(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!selectedId || !text.trim()) return;
+    if (contactOptedOut) {
+      setSendError("This contact has opted out. Messaging is disabled until they provide fresh consent through your approved process.");
+      return;
+    }
     const messageText = text.trim();
     if (sendingRef.current) return;
     sendingRef.current = true;
@@ -170,17 +176,23 @@ export function InboxScreen() {
       const response = await fetch(`/api/inbox/${conversationId}/messages`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: messageText }) });
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error || "Message could not be sent.");
-      if (payload.accepted && !payload.message) {
-        const acceptedMessage: Message = { ...optimisticMessage, id: `accepted-${payload.wamid}`, wamid: payload.wamid, status: "sent · history not saved", created_at: payload.sentAt || optimisticMessage.created_at };
-        acceptedLocalMessagesRef.current[conversationId] = [...(acceptedLocalMessagesRef.current[conversationId] || []), acceptedMessage];
-        setMessages((current) => current.map((message) => message.id === optimisticId ? acceptedMessage : message));
-        setToast("WhatsApp accepted the reply, but local history could not be saved. Do not resend it.");
+      if (payload.outcome === "unknown" && !payload.message) {
+        const unknownMessage: Message = { ...optimisticMessage, id: payload.messageId || `unknown-${Date.now()}`, wamid: payload.wamid || null, status: "unknown", error_message: payload.warning || "Send outcome unknown. Do not resend until verified." };
+        setMessages((current) => current.map((message) => message.id === optimisticId ? unknownMessage : message));
+        setToast("Send outcome unknown. Check WhatsApp Manager before trying again.");
         void loadConversations();
         return;
       }
       if (!payload.message) throw new Error("The server did not return a saved message record. Refresh the conversation before retrying.");
       setMessages((current) => current.map((message) => message.id === optimisticId ? payload.message : message));
-      setToast("Message sent");
+      if (payload.message.status === "failed") {
+        setText(messageText);
+        setSendError(payload.message.error_message || "WhatsApp rejected the message. Review it and try again.");
+      } else if (payload.message.status === "unknown") {
+        setToast("Send outcome unknown. Check WhatsApp Manager before trying again.");
+      } else {
+        setToast("Message accepted by WhatsApp.");
+      }
       void loadConversations();
     } catch (err) {
       const message = err instanceof Error ? err.message : "Message could not be sent.";
@@ -247,18 +259,30 @@ export function InboxScreen() {
       const response = await fetch(`/api/inbox/${conversationId}/template-messages`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ templateId: selectedTemplateId, parameters: templateParameters, consentConfirmed: templateConsentConfirmed }) });
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error || "Template message could not be sent.");
-      if (payload.accepted && !payload.message) {
-        const accepted: Message = { ...optimistic, id: `accepted-${payload.wamid}`, wamid: payload.wamid, status: "sent · history not saved", created_at: payload.sentAt || optimistic.created_at };
-        acceptedLocalMessagesRef.current[conversationId] = [...(acceptedLocalMessagesRef.current[conversationId] || []), accepted];
-        setMessages((current) => current.map((message) => message.id === optimisticId ? accepted : message));
-        setToast("WhatsApp accepted the template, but local history could not be saved. Do not resend it.");
+      let confirmedFailure = false;
+      if (payload.outcome === "unknown" && !payload.message) {
+        const unknownMessage: Message = { ...optimistic, id: payload.messageId || `unknown-template-${Date.now()}`, wamid: payload.wamid || null, status: "unknown", error_message: payload.warning || "Send outcome unknown. Do not resend until verified." };
+        setMessages((current) => current.map((message) => message.id === optimisticId ? unknownMessage : message));
+        setToast("Template send outcome unknown. Check WhatsApp Manager before trying again.");
       } else if (payload.message) {
         setMessages((current) => current.map((message) => message.id === optimisticId ? payload.message : message));
-        setToast("Template message sent.");
+        if (payload.message.status === "failed") {
+          confirmedFailure = true;
+          setTemplateError(payload.message.error_message || "WhatsApp rejected the template message. Review the error and try again.");
+        } else if (payload.message.status === "unknown") setToast("Template send outcome unknown. Check WhatsApp Manager before trying again.");
+        else setToast("Template accepted by WhatsApp.");
       } else {
-        throw new Error("Meta response did not include a saved message. Refresh the conversation before retrying.");
+        throw new Error("Server did not return the saved template-message record. Refresh before retrying.");
       }
-      setTemplateMode(false); setTemplateConsentConfirmed(false); setTemplateParameters([]); void loadConversations();
+      // Keep the composer open after a confirmed rejection so the agent can
+      // correct the details or choose another template. Unknown outcomes stay
+      // closed to avoid an accidental duplicate send.
+      if (!confirmedFailure) {
+        setTemplateMode(false);
+        setTemplateConsentConfirmed(false);
+        setTemplateParameters([]);
+      }
+      void loadConversations();
     } catch (err) {
       setMessages((current) => current.filter((message) => message.id !== optimisticId));
       setTemplateError(err instanceof Error ? err.message : "Template message could not be sent.");
@@ -299,11 +323,11 @@ export function InboxScreen() {
               <div ref={bottomRef} />
             </div>
             {sendError && <div className="bd-chat-send-error" role="alert">{sendError} Your draft has been restored; review it and try again.</div>}
-            {windowOpen && <div className="bd-quick-replies" aria-label="Quick replies">{quickReplies.map((reply) => <button type="button" key={reply} className="bd-quick-reply" onClick={() => { setText(reply); setSendError(""); }}>{reply.length > 43 ? `${reply.slice(0, 40)}…` : reply}</button>)}</div>}
+            {windowOpen && !contactOptedOut && <div className="bd-quick-replies" aria-label="Quick replies">{quickReplies.map((reply) => <button type="button" key={reply} className="bd-quick-reply" onClick={() => { setText(reply); setSendError(""); }}>{reply.length > 43 ? `${reply.slice(0, 40)}…` : reply}</button>)}</div>}
             <form className="bd-chat-compose" onSubmit={sendMessage}>
-              <Input className="bd-w-full" value={text} onChange={(value) => { setText(value); setSendError(""); }} placeholder={windowOpen ? "Write a reply…" : "24-hour window closed — use a template"} isDisabled={!windowOpen || sending || templateSending} />
+              <Input className="bd-w-full" value={text} onChange={(value) => { setText(value); setSendError(""); }} placeholder={contactOptedOut ? "Contact opted out — messaging disabled" : windowOpen ? "Write a reply…" : "24-hour window closed — use a template"} isDisabled={!windowOpen || contactOptedOut || sending || templateSending} />
               <Button variant="secondary" type="button" onClick={() => { if (!templateMode) void openTemplateComposer(); else setTemplateMode(false); }} disabled={!selectedConversation.contact?.opted_in || Boolean(selectedConversation.contact?.unsubscribed_at) || sending || templateSending}><FileText size={14} /> Template</Button>
-              <Button type="submit" disabled={!windowOpen || !text.trim() || sending || templateSending}>{sending ? "Sending…" : <><Send size={14} /> Send</>}</Button>
+              <Button type="submit" disabled={!windowOpen || contactOptedOut || !text.trim() || sending || templateSending}>{sending ? "Sending…" : <><Send size={14} /> Send</>}</Button>
             </form>
             {templateMode && <div className="bd-inbox-template-panel">
               <div className="bd-inbox-template-head"><div><strong>Send approved template</strong><div className="bd-field-hint">Used to start or resume a conversation outside the 24-hour reply window.</div></div><Button size="sm" variant="ghost" onClick={() => setTemplateMode(false)}>Close</Button></div>
@@ -315,7 +339,8 @@ export function InboxScreen() {
               </>}
               {templateError && <div className="bd-form-error" role="alert">{templateError}</div>}
             </div>}
-            {!windowOpen && <div className="bd-chat-foot"><div className="bd-notice" style={{ display: "flex", gap: 8, alignItems: "center" }}><ShieldAlert size={15} /> The 24-hour customer service window is closed. You can send an approved template if this contact has active recorded consent.</div></div>}
+            {contactOptedOut && <div className="bd-chat-foot"><div className="bd-notice" style={{ display: "flex", gap: 8, alignItems: "center" }}><ShieldAlert size={15} /> This contact opted out. Do not send messages unless fresh consent is recorded through your approved process.</div></div>}
+            {!windowOpen && !contactOptedOut && <div className="bd-chat-foot"><div className="bd-notice" style={{ display: "flex", gap: 8, alignItems: "center" }}><ShieldAlert size={15} /> The 24-hour customer service window is closed. You can send an approved template if this contact has active recorded consent.</div></div>}
           </> : <div style={{ flex: 1, display: "grid", placeItems: "center" }}><EmptyState title="Select a conversation" description="Choose a customer from the list to view their message history." /></div>}
         </div>
       </section>
